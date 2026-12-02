@@ -127,7 +127,7 @@ function openForm({ title, fields, values = {}, onDelete, submitLabel = 'Speiche
         <button class="btn primary">${esc(submitLabel)}</button>
       </div></form></div>`);
     const close = v => { el.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
-    const onKey = e => { if (e.key === 'Escape') close(null); };
+    const onKey = e => { if (e.key === 'Escape' && $('#modal-root').lastElementChild === el) close(null); };
     document.addEventListener('keydown', onKey);
     el.addEventListener('mousedown', e => { if (e.target === el) close(null); });
     $('[data-act=cancel]', el).onclick = () => close(null);
@@ -159,7 +159,7 @@ function choose(title, options) {
       <div class="modal-actions"><span class="grow"></span><button class="btn ghost" data-act="cancel">Abbrechen</button></div>
     </div></div>`);
     const close = v => { el.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
-    const onKey = e => { if (e.key === 'Escape') close(null); };
+    const onKey = e => { if (e.key === 'Escape' && $('#modal-root').lastElementChild === el) close(null); };
     document.addEventListener('keydown', onKey);
     el.addEventListener('mousedown', e => { if (e.target === el) close(null); });
     $('[data-act=cancel]', el).onclick = () => close(null);

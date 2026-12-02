@@ -129,6 +129,50 @@ Unter dem ersten Prompt begleitet dich die Vorlage weiter:
 - **Einzelne Blöcke nachrüsten:** „Board-Vorlage → App-Konzept: einzelnen Block einfügen …“
 - **Anpassen & speichern:** „Board-Vorlage → Aktuelles Board als Vorlage speichern“, für das ganze Board oder nur die Auswahl, optional mit zurückgesetzten Auswahlen.
 
+## KI-Prompts: Prompt-Studio, Satzbausteine & eigene Prompts (neu)
+
+### Prompt-Studio (Doppelklick auf einen Prompt oder Knopf „Studio“)
+Jeder Prompt besteht aus **Bausteinen** (Einleitung, Notizen, Auswahllisten, Funktionslisten, Arbeitsweise, Aufgaben, Abschluss …). Im Studio steuerst du jeden davon. Links passt du an, rechts siehst du den fertigen Prompt live.
+- **Aufbau:** Bausteine mit ▲▼ umsortieren, per Häkchen ein- und ausschalten und mit ✎ den **Wortlaut** ändern: Überschriften wie „Anforderungen:“, Zeilenmuster wie `- {name}: {werte}`, Einleitung und Abschluss. ↺ stellt den Standard wieder her.
+- **Format:** Klartext, Markdown (`## Überschriften`) oder XML-Tags (`<anforderungen>…</anforderungen>`), die Claude besonders gut auseinanderhält.
+- **Eigene Textabschnitte** direkt im Studio, **Frames als Abschnitt** hinzufügen oder einen neuen Abschnitts-Frame anlegen.
+- **★ Als Standard speichern:** Deine Formulierungen gelten dann für alle neuen Prompts dieser Art.
+- **Quellen:** zeigt alle Elemente vom Board, die einfließen. Dort änderst du die Bezeichnung im Prompt, schaltest Elemente aus und formulierst die Sätze für „Arbeitsweise“ und „Zusätzliche Aufgaben“ um. „Zeigen“ springt zum Element.
+- **Check:** Der Prompt-Check bewertet Rolle, Aufgabe, Kontext, Antwortformat, Rückfragen, offene Lücken „[…]“, Platzhalter ohne Wert, Widersprüche (z. B. „kurz & knapp“ + „einsteigerfreundlich erklären“), doppelte Zeilen und Länge. Mit **✨ Mit KI verbessern** überarbeitet Claude den Prompt. Du siehst die Unterschiede und übernimmst den Vorschlag auf Wunsch.
+- **✎ Manuell bearbeiten:** Den fertigen Text frei ändern. Ein Hinweis zeigt, wenn sich das Board danach geändert hat. „Unterschiede“ vergleicht beide Fassungen, „Wieder automatisch“ kehrt zurück.
+- **Verlauf:** Jedes Kopieren speichert den Stand (bis zu 25). Du kannst ältere Fassungen vergleichen, kopieren oder wiederherstellen.
+- **Kopieren, In Claude öffnen** (kopiert und öffnet claude.ai) und **.md herunterladen**. Die Karte auf dem Board zeigt Wörter, ungefähre Tokens, das Ergebnis des Checks und fehlende Platzhalter.
+
+### Platzhalter
+In jedem Text (Satzbausteine, Formulierungen, eigene Abschnitte) kannst du Inhalte vom Board einsetzen:
+- `{Zielgruppe}`, `{App-Typ}` oder jede andere Auswahlliste über ihren Titel oder ihre Bezeichnung im Prompt
+- `{Arbeitstitel}` und andere Notizen, die mit „Name:“ beginnen
+- `{App-Name}`, `{Board}`, `{Datum}`, `{Prompt}`
+- eigene Variablen: Ein Satzbaustein mit „Als Platzhalter verfügbar machen“ = `Stil` liefert seinen Text überall als `{Stil}`
+
+Grün markierte Platzhalter haben einen Wert, rote noch nicht.
+
+### Satzbaustein (Werkzeug ✦ in der Werkzeugleiste, Taste S)
+Ein Textbaustein, der in einen Prompt einfließt, wahlweise aus der **Bibliothek** (Rolle, Ziel & Aufgabe, Kontext, Ausgabeformat, Rückfragen, „Vollständige Dateien“, „Nichts kaputt machen“, „Fehler beheben“ …) oder leer.
+- **Konfigurierbar** per Doppelklick: Überschrift, Text mit Platzhaltern, Format (Fließtext, Aufzählung, nummerierte Liste, abgegrenztes Beispiel), Zugehörigkeit (automatisch nach Position oder fest zu einem bestimmten Prompt), Aktiv an/aus, als Platzhalter verfügbar.
+- Liegt der Baustein **in einem Abschnitts-Frame**, gehört er zu diesem Abschnitt. In den Phasen der App-Konzept-Vorlage fließt er in den Prompt der jeweiligen Phase.
+- Eigene Bausteine speicherst du mit „In Bibliothek speichern“ und nutzt sie auf jedem Board.
+
+### Prompt erstellen (Werkzeug ✨ in der Werkzeugleiste, Taste Q)
+Unabhängig von der Vorlage machst du aus jedem Board einen Prompt: **Jeder Frame ist ein Abschnitt, alles in einem Frame gehört zu diesem Abschnitt.** Dazu zählen Notizen, Text, Formen, Auswahllisten, Funktionslisten, Farbpaletten, Bilder mit Beschriftung und Satzbausteine, in Lesereihenfolge von oben nach unten.
+- **Neuer Prompt:** wähle Abschnitte (Rolle, Ziel & Aufgabe, Kontext, Anforderungen, Einschränkungen, Beispiele, Ausgabeformat, Rückfragen), Format und Anordnung. Die Frames werden mit passenden Satzbausteinen angelegt, rechts daneben die Prompt-Karte.
+- **Aus ausgewählten Frames:** Frames markieren (Strg+Klick), dann Q. Sie werden in Lesereihenfolge zu Abschnitten.
+- **Frame zuordnen:** im Eigenschaften-Panel eines Frames unter „✦ KI-Prompt“. Dort lassen sich auch eine eigene Überschrift und ein Satzbaustein hinzufügen. Zugeordnete Frames tragen ein Abzeichen „✦ Prompt · Nr.“, ein Klick darauf öffnet das Studio.
+- Ein Frame gehört immer zu genau einem Prompt. Weist du einen Frame der Vorlage einem eigenen Prompt zu, fließt er nicht mehr in den Haupt-Prompt ein.
+- Q öffnet außerdem jeden vorhandenen Prompt direkt im Studio.
+
+### Alles ist löschbar
+Jedes Element lässt sich löschen, auch Phasen, Hinweisboxen und gesperrte Elemente (mit kurzer Rückfrage).
+- **Phase löschen** (Phasenkopf anklicken, Entf): wahlweise mit allen Frames und Inhalten oder nur den Hintergrund. Die Phasen rechts davon rücken nach und werden neu nummeriert, auch die Frame-Titel („3.2 ·“ wird zu „2.2 ·“).
+- **Frame löschen:** mit Inhalt oder nur den Rahmen. In einer Phase rücken die Frames darunter nach oben und werden neu nummeriert.
+- **Prompt mit Abschnitten löschen:** nur die Karte (die Frames bleiben als normale Frames erhalten) oder zusammen mit den Abschnitts-Frames.
+- Strg+Z macht jedes Löschen rückgängig.
+
 ## Social-Media-Frames (neu)
 Frame-Werkzeug (F) → Bereich „Social Media“. Alle Formate haben exakte Pixelmaße:
 - **Instagram:** Post 4:5 (1080×1350), Post 1:1, Karussell, Story/Reel-Cover 9:16 (1080×1920)
@@ -201,7 +245,7 @@ Eingebettete Karten sind **live**: Du kannst Aufgaben abhaken, Key Results mit +
 **Verknüpfen:** Jede Notiz oder Form kann mit einer Aufgabe, einem Post oder einem Ziel verknüpft werden. Ein orangefarbenes Link-Symbol öffnet den verknüpften Eintrag.
 
 ### Tastenkürzel
-V Auswählen · H Verschieben · K Auswahlliste · N Notiz · T Text · R Rechteck · O Kreis · D Raute · L Verbinden · F Frame · G Designs · I Icons · Y HTML · E Modul einbetten · P Präsentieren ·
+V Auswählen · H Verschieben · K Auswahlliste · S Satzbaustein · Q Prompt erstellen / Prompt-Studio · N Notiz · T Text · R Rechteck · O Kreis · D Raute · L Verbinden · F Frame · G Designs · I Icons · Y HTML · E Modul einbetten · P Präsentieren ·
 Strg+A Alles auswählen · Strg+G Gruppieren · Strg+Shift+G Gruppierung aufheben ·
 Leertaste + Ziehen = Fläche verschieben · Mausrad = Zoom · 0 = Einpassen · Entf = Löschen · Strg+Z = Rückgängig · Strg+D = Duplizieren ·
 Shift beim Ziehen = am Raster ausrichten · Doppelklick auf leere Fläche = neue Notiz
@@ -222,6 +266,7 @@ static/index.html Grundgerüst
 static/style.css  Design (Violett #7C3AED, Mint #34D399, Orange #FB923C)
 static/app.js     Datenhaltung, Dialoge, Übersicht, OKR, Aufgaben, Kalender, Content
 static/board.js   Whiteboard, Präsentation, Timer, Gruppen, Frame-Vorlagen
+static/prompts.js KI-Prompts: Bausteine, Formulierungen, Platzhalter, Prompt-Check, Satzbausteine, Prompt-Studio
 static/designs.js Designvorlagen
 static/htmltool.js HTML-Visualisierungstool
 static/ai.js      KI-Anbindung & OKR-Assistent

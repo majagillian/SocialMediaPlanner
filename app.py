@@ -207,6 +207,16 @@ AI_SYSTEM = {
         "vollständige, geänderte HTML-Datei zurück (beginnend mit <!DOCTYPE html>), ohne Erklärungen und "
         "ohne Markdown-Codeblock. Alles bleibt in einer Datei (CSS und JS inline)."
     ),
+    "promptopt": (
+        "Du bist Expertin für Prompt-Engineering. Du bekommst einen Prompt, den eine Person an eine KI "
+        "(z. B. Claude) schicken möchte, oft für Vibe Coding. Überarbeite ihn nach bewährten Regeln: klare "
+        "Rolle, eindeutiges Ziel und Aufgabe, nötiger Kontext, präzise Anforderungen, gewünschtes Format der "
+        "Antwort, Aufforderung zu Rückfragen bei Unklarheiten. Gliedere mit kurzen Überschriften, fasse "
+        "Wiederholungen zusammen und formuliere Widersprüche als offene Frage am Ende. Erfinde keine neuen "
+        "Anforderungen und lass keine Information weg. Behalte die Sprache des Originals sowie Platzhalter in "
+        "geschweiften Klammern und Lücken wie [...] unverändert bei. Gib AUSSCHLIESSLICH den verbesserten "
+        "Prompt zurück, ohne Vorbemerkung, ohne Erklärung und ohne Markdown-Codeblock."
+    ),
 }
 
 
@@ -217,7 +227,7 @@ def call_claude(mode, prompt):
     cfg = load_config()
     body = json.dumps({
         "model": cfg.get("model") or DEFAULT_MODEL,
-        "max_tokens": 16000 if mode == "protoedit" else 8000 if mode == "html" else 2500,
+        "max_tokens": 16000 if mode == "protoedit" else 8000 if mode in ("html", "promptopt") else 2500,
         "system": AI_SYSTEM[mode],
         "messages": [{"role": "user", "content": prompt}],
     }).encode("utf-8")
@@ -246,6 +256,8 @@ def call_claude(mode, prompt):
         return json.loads(text[start:end + 1])
     if text.startswith("```"):
         text = text.split("\n", 1)[1].rsplit("```", 1)[0]
+    if mode == "promptopt":
+        return {"text": text.strip()}
     return {"html": text}
 
 DB_PATH = BASE / "planner.db"
@@ -549,7 +561,7 @@ class Handler(SimpleHTTPRequestHandler):
             if mode not in AI_SYSTEM:
                 return self.send_json(400, {"error": "Unbekannter Modus"})
             try:
-                return self.send_json(200, call_claude(mode, str(payload.get("prompt", ""))[:20000]))
+                return self.send_json(200, call_claude(mode, str(payload.get("prompt", ""))[:60000 if mode == "promptopt" else 20000]))
             except (RuntimeError, json.JSONDecodeError) as e:
                 return self.send_json(502, {"error": str(e)})
         res = self.resolve(parts)
