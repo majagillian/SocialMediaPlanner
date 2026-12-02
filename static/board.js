@@ -154,6 +154,8 @@ window.Board = (() => {
           ${toolBtn('connect', 'move-up-right', 'Verbinden (L): erst Start, dann Ziel anklicken – oder an den ● Punkten ziehen')}
           ${toolBtn('pen', 'pen-line', 'Stift – freihand zeichnen (B)')}
           <button class="tool" data-tool="choice" title="Auswahlliste – Optionen zum Anklicken (K)">${ic('list-checks', '#4B4563', 'ic')}</button>
+          <button class="tool" data-tool="pblock" title="Satzbaustein (S) – Text, der in einen KI-Prompt einfließt. In einen Frame gelegt, gehört er zu dessen Abschnitt.">${ic('text-quote', '#4B4563', 'ic')}</button>
+          <button class="tool prompt-tool" data-tool="prompt" title="Prompt erstellen (Q) – Frames werden zu Abschnitten, alles darin fließt in den Prompt">${ic('wand-sparkles', '#FFFFFF', 'ic')}</button>
           ${toolBtn('frame', 'frame', 'Frame / Folie (F) – mit Vorlagen')}
           <i class="sep"></i>
           ${toolBtn('design', 'palette', 'Designvorlagen (G)')}
@@ -226,6 +228,8 @@ window.Board = (() => {
       if (t === 'frame') return openFrameTemplates();
       if (t === 'shapes') return toggleShapePicker(b);
       if (t === 'choice') return addChoice();
+      if (t === 'pblock') return addPBlock();
+      if (t === 'prompt') return promptMenu();
       setTool(t);
     });
     $('.wb-file', root).onchange = e => { const f = e.target.files[0]; if (f) addImageFile(f, null, replaceImageTarget); replaceImageTarget = null; e.target.value = ''; };
@@ -374,6 +378,7 @@ window.Board = (() => {
     if (a === 'fx-prio') { pushUndo(); const order = ['hoch', 'mittel', 'niedrig']; const r = it.rows[i]; r.prio = order[(order.indexOf(r.prio || 'mittel') + 1) % 3]; updateVisual(it); refreshSummaries(); return scheduleSave(); }
     if (a === 'fx-done') { pushUndo(); it.rows[i].done = !it.rows[i].done; updateVisual(it); refreshSummaries(); return scheduleSave(); }
     if (a === 'iter-new') return addIteration();
+    if (a === 'pb-toggle') { pushUndo(); it.off = !it.off; if (!it.off) delete it.off; updateVisual(it); refreshSummaries(); renderProps(); return scheduleSave(); }
     if (a === 'dl-go') return jumpToFrame(arg);
     if (a === 'fx-del') { pushUndo(); it.rows.splice(i, 1); updateVisual(it); refreshSummaries(); return scheduleSave(); }
     if (a === 'fx-sort') { pushUndo(); const o = { hoch: 0, mittel: 1, niedrig: 2 }; it.rows.sort((x, y) => o[x.prio || 'mittel'] - o[y.prio || 'mittel']); updateVisual(it); refreshSummaries(); return scheduleSave(); }
@@ -417,7 +422,7 @@ window.Board = (() => {
   // ---------- Prompt-Bausteine ---------------------------------------------
   const frameOf = it => { const cx = it.x + it.w / 2, cy = it.y + it.h / 2; return data.items.find(f => f.type === 'frame' && f !== it && cx >= f.x && cx <= f.x + f.w && cy >= f.y && cy <= f.y + f.h); };
   const inPhase = it => !!frameOf(it)?.phase;
-  const PROMPT_TYPES = ['choice', 'note', 'text', 'features', 'palette', 'image', 'gallery', 'rect', 'ellipse', 'diamond', 'shape'];
+  const PROMPT_TYPES = ['choice', 'note', 'text', 'features', 'palette', 'image', 'gallery', 'rect', 'ellipse', 'diamond', 'shape', 'pblock'];
   const optText = o => o.val ? `${o.t} (${o.val})` : o.t;
   const picked = c => [...(c.options || []).filter(o => o.on), ...(c.other && (c.otherText || '').trim() ? [{ t: c.otherText.trim(), p: c.otherText.trim() }] : [])];
   function noteLine(n) {
@@ -428,42 +433,54 @@ window.Board = (() => {
     const m = ls[0].match(/^(.+?:)\s*(.+)$/); if (m && ls.length === 1) return `${m[1]} ${m[2]}`;
     return ls.join('\n');
   }
+  /** kleinster Frame, in dem der Mittelpunkt eines Elements liegt */
+  function innerFrameOf(it) {
+    const cx = it.x + it.w / 2, cy = it.y + it.h / 2; let best = null;
+    for (const f of data.items) if (f.type === 'frame' && f !== it && cx >= f.x && cx <= f.x + f.w && cy >= f.y && cy <= f.y + f.h && (!best || f.w * f.h < best.w * best.h)) best = f;
+    return best;
+  }
+  const promptCards = () => data.items.filter(i => i.type === 'summary');
+  const isPromptCard = id => !!id && find(id)?.type === 'summary';
+  /** Frame ist ein Abschnitt eines (noch vorhandenen) Prompts */
+  const isSectionFrame = f => !!(f && f.type === 'frame' && isPromptCard(f.promptId));
+  const sectionFrameOf = it => { const f = innerFrameOf(it); return isSectionFrame(f) ? f : null; };
+  /** gehört zur automatischen Sammlung (nicht in Abschnitts-Frames, Satzbausteine ohne festes Ziel) */
+  const freeItem = it => !sectionFrameOf(it) && !(it.type === 'pblock' && isPromptCard(it.promptId));
+  const cleanTitle = t => String(t || '').replace(/^[\d.]+ · /, '').trim();
+  /** Lesereihenfolge: Zeilen von oben nach unten, in jeder Zeile von links nach rechts */
+  function readingOrder(list) {
+    const rows = [];
+    [...list].sort((a, b) => a.y - b.y || a.x - b.x).forEach(it => {
+      const r = rows[rows.length - 1];
+      if (r && it.y < r.top + Math.min(r.h, it.h) * 0.6) { r.items.push(it); r.h = Math.max(r.h, it.y + it.h - r.top); } else rows.push({ top: it.y, h: it.h, items: [it] });
+    });
+    return rows.flatMap(r => r.items.sort((a, b) => a.x - b.x));
+  }
   /** sammelt alle Prompt-Inhalte aus einer Menge von Elementen */
   function collectParts(items) {
     const ord = orderedByFrames(items);
     const choices = ord.filter(i => i.type === 'choice');
     const parts = {};
     parts.role = choices.find(c => c.section === 'role' && !c.noPrompt && picked(c).length);
-    parts.notes = ord.filter(i => (i.type === 'note' || i.type === 'text' || SHAPES.includes(i.type)) && i.promptInclude && !i.taskNote && (i.text || '').trim()).map(noteLine).filter(Boolean);
-    parts.req = choices.filter(c => !c.noPrompt && !c.section && !c.haveList).map(c => [c.label || c.title, picked(c).map(optText), c]).filter(([, l]) => l.length);
-    ord.filter(i => i.type === 'palette' && !i.noPrompt).forEach(pl => parts.req.push([`${pl.title || 'Farbpalette'}${pl.name ? ` („${pl.name}“)` : ''}`, [(pl.colors || []).map(c => `${c.role} ${c.hex.toUpperCase()}`).join(', ')]]));
+    parts.noteItems = ord.filter(i => (i.type === 'note' || i.type === 'text' || SHAPES.includes(i.type)) && i.promptInclude && !i.taskNote && (i.text || '').trim());
+    parts.notes = parts.noteItems.map(noteLine).filter(Boolean);
+    parts.reqItems = choices.filter(c => !c.noPrompt && !c.section && !c.haveList);
+    parts.req = parts.reqItems.map(c => [c.label || c.title, picked(c).map(optText), c]).filter(([, l]) => l.length);
+    ord.filter(i => i.type === 'palette' && !i.noPrompt).forEach(pl => parts.req.push([`${pl.title || 'Farbpalette'}${pl.name ? ` („${pl.name}“)` : ''}`, [(pl.colors || []).map(c => `${c.role} ${c.hex.toUpperCase()}`).join(', ')], pl]));
     // Listen „bereits vorhanden / noch nicht vorhanden“ (z. B. Go-Live-Voraussetzungen)
     parts.have = choices.filter(c => c.haveList && !c.noPrompt).map(c => ({ c, yes: picked(c).map(optText), no: (c.options || []).filter(o => !o.on).map(o => o.t) }));
     const o = { hoch: 0, mittel: 1, niedrig: 2 };
-    parts.features = ord.filter(i => i.type === 'features' && !i.noPrompt).map(fx => ({ title: fx.label || fx.title || 'Funktionen', rows: [...(fx.rows || [])].filter(r => !r.done).sort((a, b) => o[a.prio || 'mittel'] - o[b.prio || 'mittel']) })).filter(f => f.rows.length);
+    parts.features = ord.filter(i => i.type === 'features' && !i.noPrompt).map(fx => ({ it: fx, title: fx.label || fx.title || 'Funktionen', rows: [...(fx.rows || [])].filter(r => !r.done).sort((a, b) => o[a.prio || 'mittel'] - o[b.prio || 'mittel']) })).filter(f => f.rows.length);
     parts.refs = ord.filter(i => i.type === 'image' && i.refImage);
     parts.gallery = ord.filter(i => i.type === 'gallery' && !i.noPrompt).flatMap(g => (g.entries || []).filter(e2 => e2.src || e2.cap).map(e2 => ({ ...e2, g })));
-    parts.work = choices.filter(c => c.section === 'work' && !c.noPrompt).flatMap(c => picked(c).map(op => (op.p || `${c.label || c.title}: ${op.t}`).replace('{val}', op.val || '')));
-    parts.tasks = choices.filter(c => c.section === 'tasks' && !c.noPrompt).flatMap(c => picked(c).map(op => (op.p || op.t).replace('{val}', op.val || '(Link fehlt – bitte ergänzen)')));
-    ord.filter(i => i.type === 'note' && i.taskNote && (i.text || '').trim() && (!i.ph || i.text.trim() !== i.ph.trim()))
-      .forEach(n => n.text.split('\n').map(l => l.replace(/^[•\-–*]\s*/, '').trim()).filter(l => l && !/:$/.test(l)).forEach(l => parts.tasks.push(l)));
+    parts.workItems = choices.filter(c => c.section === 'work' && !c.noPrompt);
+    parts.work = parts.workItems.flatMap(c => picked(c).map(op => (op.p || `${c.label || c.title}: ${op.t}`).replace('{val}', op.val || '')));
+    parts.taskItems = choices.filter(c => c.section === 'tasks' && !c.noPrompt);
+    parts.tasks = parts.taskItems.flatMap(c => picked(c).map(op => (op.p || op.t).replace('{val}', op.val || '(Link fehlt – bitte ergänzen)')));
+    parts.taskNotes = ord.filter(i => i.type === 'note' && i.taskNote && (i.text || '').trim() && (!i.ph || i.text.trim() !== i.ph.trim()));
+    parts.taskNotes.forEach(n => n.text.split('\n').map(l => l.replace(/^[•\-–*]\s*/, '').trim()).filter(l => l && !/:$/.test(l)).forEach(l => parts.tasks.push(l)));
+    parts.blocks = ord.filter(i => i.type === 'pblock' && !i.off && !i.onlyVar && (i.text || '').trim());
     return parts;
-  }
-  function partsToLines(P2, { reqTitle = 'Anforderungen:', refText, tasksTitle } = {}) {
-    const lines = [];
-    if (P2.notes.length) { lines.push(''); P2.notes.forEach(l => lines.push(l)); }
-    if (P2.req.length) { lines.push('', reqTitle); P2.req.forEach(([t, l]) => lines.push(`- ${t}: ${l.join(', ')}`)); }
-    P2.have.forEach(hv => { if (hv.yes.length) lines.push(`- Bereits vorhanden: ${hv.yes.join(', ')}`); if (hv.no.length) lines.push(`- Noch nicht vorhanden: ${hv.no.join(', ')}`); });
-    P2.features.forEach(f => { lines.push('', `${f.title} (nach Priorität):`); f.rows.forEach(r => lines.push(`- [${(r.prio || 'mittel').toUpperCase()}] ${r.t}`)); });
-    if (P2.refs.length) lines.push('', (refText || 'Referenzbilder: Ich lade dir zusätzlich {n} hoch ({list}). Orientiere dich bei Stil, Figuren und Setting daran.').replace('{n}', `${P2.refs.length} Bild${P2.refs.length > 1 ? 'er' : ''}`).replace('{list}', P2.refs.map(r => r.caption || 'Bild').join(', ')));
-    if (P2.gallery.length) {
-      const withImg = P2.gallery.filter(e2 => e2.src).length;
-      lines.push('', withImg === 1 ? 'Bilder mit Erklärung (das Bild lade ich dir zusätzlich hoch):' : withImg ? `Bilder mit Erklärung (ich lade dir die ${withImg} Bilder zusätzlich hoch, in dieser Reihenfolge):` : 'Beschreibungen zu Figuren & Welt:');
-      P2.gallery.forEach((e2, k) => lines.push(`${k + 1}. ${e2.label || 'Bild'}${e2.src ? '' : ' (ohne Bild)'}${e2.cap ? `: ${e2.cap}` : ''}`));
-    }
-    if (P2.work.length) { lines.push('', 'Arbeitsweise:'); P2.work.forEach(w => lines.push(`- ${w}`)); }
-    if (P2.tasks.length) { lines.push('', tasksTitle || 'Zusätzliche Aufgaben für dich:'); P2.tasks.forEach((t2, k) => lines.push(`${k + 1}. ${t2}`)); }
-    return lines;
   }
   /** Kurzbeschreibung der App aus dem Konzept (für Folge-Prompts) */
   function appContext() {
@@ -475,75 +492,145 @@ window.Board = (() => {
     const ctx = [idea && `Kurz zur App: ${idea}`, facts.length && facts.map(([k, v]) => `${k}: ${v}`).join(' · ')].filter(Boolean).join('\n');
     return { name, ctx };
   }
-  const PHASE_TEXT = {
-    main: {
-      intro: 'Du bist ein erfahrener Software-Entwickler. Entwickle mit mir Schritt für Schritt die folgende App.',
-      outro: 'Beginne mit einem lauffähigen Prototyp (MVP) mit den wichtigsten Funktionen. Erkläre kurz die Dateistruktur, halte den Code einfach und frage nach, wenn etwas unklar ist.',
-    },
-    iteration: {
-      intro: 'Wir entwickeln meine App{name} weiter. Ich habe die aktuelle Version getestet ({round}) und möchte die folgenden Punkte umsetzen.',
-      outro: 'Gehe so vor: Analysiere zuerst die Ursachen der Fehler, ändere dann gezielt nur die betroffenen Stellen (bestehende Funktionen bitte nicht kaputt machen) und gib mir am Ende eine Liste aller Änderungen (Changelog) sowie konkrete Schritte, wie ich die neue Version testen kann.',
-    },
-    brainstorm: {
-      intro: 'Ich habe eine erste, noch grobe Idee für eine App und möchte sie mit dir ausarbeiten. Hier sind meine Stichworte:',
-      outro: 'Antworte strukturiert mit Überschriften. Wo dir Angaben fehlen, triff eine plausible Annahme und kennzeichne sie als „Annahme“. Schreib noch keinen Code – es geht erst um das Konzept.',
-    },
-    testing: {
-      intro: 'Ich möchte meine App{name} mit echten Nutzern testen (User Testing).',
-      outro: 'Erstelle mir einen konkreten Testplan mit Testaufgaben, einen kurzen Fragebogen für die Tester (inkl. Bewertungsskala) und eine Vorlage, mit der ich das Feedback auswerten und als priorisierte To-do-Liste für die nächste Weiterentwicklung nutzen kann.',
-    },
-    golive: {
-      intro: 'Ich möchte meine App{name} jetzt veröffentlichen.',
-      outro: 'Bitte erstelle mir eine Schritt-für-Schritt-Anleitung für die Veröffentlichung: Was ist zu tun, welche Voraussetzungen muss ich erfüllen (Konten, Kosten und Gebühren, rechtliche Anforderungen wie Datenschutzerklärung und Impressum, technische Anforderungen, Store-Richtlinien und Prüfprozess), welche Unterlagen brauche ich (Icon, Screenshots, Texte) und in welcher Reihenfolge gehe ich vor? Weise mich auf typische Stolperfallen hin.',
-    },
-  };
-  function buildPrompt(sum) {
-    const mode = sum?.mode || 'main';
-    const T2 = PHASE_TEXT[mode] || PHASE_TEXT.main;
-    if (mode === 'main') {
-      const P2 = collectParts(data.items.filter(i => PROMPT_TYPES.includes(i.type) && !inPhase(i)));
-      const lines = [];
-      const intro = sum?.intro ?? T2.intro;
-      lines.push(P2.role ? intro.replace(/erfahrener Software-Entwickler|erfahrene[rn]? [^.]*?(?=\. )/, picked(P2.role).map(optText).join(' und ')) : intro);
-      const body = partsToLines(P2);
-      const aiF = data.items.filter(f => f.type === 'frame' && f.aiDecides && !f.phase && !inPhase(f)).map(f => (f.title || '').replace(/^[\d.]+ · /, ''));
-      if (aiF.length) body.push('', `Bei diesen Punkten entscheidest du selbst, was für diese App sinnvoll ist – halte es einfach und nenne mir kurz deine Entscheidung: ${aiF.join(', ')}.`);
-      if (!P2.req.length) body.push('', '(Wähle in den Auswahllisten Optionen aus – sie erscheinen hier automatisch.)');
-      lines.push(...body, '', sum?.outro ?? T2.outro);
-      return lines.join('\n');
-    }
-    if (mode === 'brainstorm') {
-      const own = sum && frameOf(sum);
-      const bf = data.items.filter(f => f.type === 'frame' && f.phase === 'brainstorm' && f !== own).sort((a, b) => a.y - b.y || a.x - b.x);
-      const lines = [sum.intro ?? T2.intro];
-      bf.forEach(f => {
-        const P = collectParts(data.items.filter(i => PROMPT_TYPES.includes(i.type) && !i.hint && frameOf(i) === f));
-        const ls = [...P.notes, ...P.gallery.map(e2 => `${e2.label || 'Bild'}${e2.src ? ' (Bild lade ich hoch)' : ''}${e2.cap ? `: ${e2.cap}` : ''}`)];
-        if (ls.length) { lines.push('', `${(f.title || '').replace(/^[\d.]+ · /, '').replace(/^\S+\s/, '')}:`); ls.forEach(l => lines.push(`- ${l.replace(/\n\s*/g, ' ')}`)); }
+  /** Platzhalter vom Board: {Zielgruppe}, {Arbeitstitel}, {App-Typ}, eigene {Variablen} aus Satzbausteinen … */
+  let varCache = null;
+  function boardVars(sum) {
+    if (!varCache) {
+      const map = new Map(), list = [];
+      const put = (k, v, show = true) => {
+        const n = PromptKit.norm(k); if (!n || n.length > 50) return;
+        v = String(v ?? '').trim();
+        if (!map.has(n) || (!map.get(n) && v)) map.set(n, v);
+        if (!show) return;
+        const e = list.find(x => PromptKit.norm(x.key) === n);
+        if (!e) list.push({ key: String(k).trim().replace(/\s*:$/, ''), value: v }); else if (!e.value && v) e.value = v;
+      };
+      data.items.forEach(i => {
+        if (i.type === 'choice') { const v = picked(i).map(optText).join(', '); if (i.label) put(i.label, v); put(i.title, v); }
+        else if (i.type === 'note' || i.type === 'text' || SHAPES.includes(i.type)) {
+          const first = (i.ph || i.text || '').split('\n')[0]; const m = first.match(/^([^:\n]{2,40}):/); if (!m) return;
+          const filled = (i.text || '').trim() && (!i.ph || i.text.trim() !== i.ph.trim()) ? (noteLine(i) || '') : '';
+          const val = filled.replace(/^[^:]*:\s*/, '').replace(/\n\s*•\s*/g, ', ').replace(/^•\s*/, '').trim();
+          put(m[1], val); if (m[1].includes(' / ')) m[1].split(' / ').forEach(p => put(p, val, false));
+        } else if (i.type === 'features') put(i.label || i.title || 'Funktionen', (i.rows || []).filter(r => !r.done).map(r => r.t).join('; '));
+        else if (i.type === 'palette') put(i.title || 'Farbpalette', (i.colors || []).map(c => `${c.role} ${c.hex.toUpperCase()}`).join(', '));
+        else if (i.type === 'pblock' && i.var && !i.off) put(i.var, (i.text || '').trim());
       });
-      const P2 = collectParts(own ? data.items.filter(i => i !== sum && PROMPT_TYPES.includes(i.type) && frameOf(i) === own) : []);
-      lines.push(...partsToLines(P2, { reqTitle: 'Grober Rahmen:', tasksTitle: 'Das brauche ich von dir:' }));
-      if (lines.length <= 2) lines.push('', '(Schreib in die Mindmap, auf die Ideen-Wand oder in andere Grafiken – alles erscheint hier automatisch.)');
-      lines.push('', sum.outro ?? T2.outro);
-      return lines.join('\n');
+      put('App-Name', appContext().name); put('Board', board?.name || ''); put('Datum', new Date().toLocaleDateString('de-DE'));
+      varCache = { map, list };
     }
-    // Phasen-Prompt: nur Inhalte aus dem eigenen Frame + Kurzbeschreibung der App
-    const frame = sum && frameOf(sum);
-    const items = frame ? data.items.filter(i => i !== sum && PROMPT_TYPES.includes(i.type) && frameOf(i) === frame) : [];
-    const P2 = collectParts(items);
-    const { name, ctx } = appContext();
-    const round = frame?.iterNo ? `Weiterentwicklung #${frame.iterNo}` : 'aktueller Stand';
-    const lines = [];
-    const roleOpt = P2.role && picked(P2.role).filter(o => !/Wie im Hauptprompt/.test(o.t));
-    if (roleOpt && roleOpt.length) lines.push(`Du bist in dieser Runde ${roleOpt.map(o => o.p || o.t).join(' und ')}. Konzentriere dich besonders auf dein Fachgebiet.`);
-    lines.push((sum.intro ?? T2.intro).replace('{name}', name ? ` „${name}“` : '').replace('{round}', round));
-    if (ctx && mode !== 'brainstorm') lines.push('', ctx);
-    lines.push(...partsToLines(P2, { reqTitle: mode === 'golive' ? 'Meine Angaben zur Veröffentlichung:' : mode === 'testing' ? 'Rahmen für den Test:' : mode === 'brainstorm' ? 'Grober Rahmen:' : 'Rahmen dieser Runde:', tasksTitle: mode === 'brainstorm' ? 'Das brauche ich von dir:' : undefined,
-      refText: mode === 'iteration' ? 'Screenshots: Ich lade dir zusätzlich {n} hoch ({list}), die die Probleme zeigen.' : undefined }));
-    if (lines.length <= 3) lines.push('', '(Fülle die Listen und Notizen in diesem Frame aus – sie erscheinen hier automatisch.)');
-    lines.push('', sum.outro ?? T2.outro);
-    return lines.join('\n');
+    if (!sum) return varCache;
+    const m2 = new Map(varCache.map); m2.set('prompt', sum.title || '');
+    return { map: m2, list: [...varCache.list, { key: 'Prompt', value: sum.title || '' }] };
   }
+  /** Formulierungen eines Prompts: Standard ← eigene Standards ← Anpassungen am Prompt */
+  function tplOf(sum) {
+    const mode = sum?.mode || 'main';
+    const T = { ...PromptKit.defaults(mode), ...(sum?.tpl || {}) };
+    if (sum?.intro != null && sum.tpl?.intro == null) T.intro = sum.intro; // Altbestand
+    if (sum?.outro != null && sum.tpl?.outro == null) T.outro = sum.outro;
+    return T;
+  }
+  /** Zeilen eines einzelnen Elements in einem Abschnitts-Frame */
+  function itemLines(i, T, style) {
+    const fill = PromptKit.fill;
+    if (i.type === 'pblock') return i.off || i.onlyVar ? [] : PromptKit.blockLines(i, style, true);
+    if (i.type === 'note' || i.type === 'text' || SHAPES.includes(i.type)) { if (i.promptInclude === false || !(i.text || '').trim()) return []; const l = noteLine(i); return l ? l.split('\n') : []; }
+    if (i.noPrompt) return [];
+    if (i.type === 'choice') { const v = picked(i).map(optText); return v.length ? [fill(T.reqLine, { name: i.label || i.title, werte: v.join(', ') })] : []; }
+    if (i.type === 'features') { const rows = (i.rows || []).filter(r => !r.done); return rows.length ? [fill(T.featTitle, { titel: i.label || i.title || 'Funktionen' }), ...rows.map(r => fill(T.featLine, { PRIO: (r.prio || 'mittel').toUpperCase(), prio: r.prio || 'mittel', text: r.t }))] : []; }
+    if (i.type === 'palette') return [`${i.title || 'Farbpalette'}: ${(i.colors || []).map(c => `${c.role} ${c.hex.toUpperCase()}`).join(', ')}`];
+    if (i.type === 'gallery') return (i.entries || []).filter(e2 => e2.src || e2.cap).map((e2, k) => `${k + 1}. ${e2.label || 'Bild'}${e2.src ? ' (Bild lade ich zusätzlich hoch)' : ''}${e2.cap ? `: ${e2.cap}` : ''}`);
+    if (i.type === 'image') return i.caption ? [`Bild „${i.caption}“ (lade ich zusätzlich hoch)`] : [];
+    return [];
+  }
+  const SECTION_SKIP = ['frame', 'lane', 'summary', 'draw', 'icon', 'embed', 'design', 'html', 'proto', 'imgslot', 'bsmenu', 'devlog'];
+  const sectionItems = (f, sum) => readingOrder(data.items.filter(i => i !== sum && !SECTION_SKIP.includes(i.type) && !i.hint && innerFrameOf(i) === f));
+  /** baut den Prompt aus Bausteinen: Abschnitte, Reihenfolge, Formulierungen, Platzhalter */
+  function promptModel(sum) {
+    const mode = sum?.mode || 'main'; const T = tplOf(sum); const style = sum?.style || 'plain'; const fill = PromptKit.fill;
+    const secs = {};
+    const add = (key, blocks, src = [], title) => { secs[key] = { key, title: title || PromptKit.SECTIONS[key]?.label || key, blocks: (blocks || []).filter(b => b && (b.head || (b.lines || []).some(l => String(l).trim()))), src: src.filter(Boolean) }; };
+    let scope = [], own = null;
+    if (mode === 'main') scope = data.items.filter(i => PROMPT_TYPES.includes(i.type) && !inPhase(i) && freeItem(i));
+    else if (mode !== 'custom') { own = sum && frameOf(sum); scope = own ? data.items.filter(i => i !== sum && PROMPT_TYPES.includes(i.type) && frameOf(i) === own && freeItem(i)) : []; }
+    const P2 = collectParts(scope);
+    // Einleitung
+    if (mode === 'main') {
+      const roles = P2.role ? picked(P2.role).map(optText).join(' und ') : '';
+      let intro = T.intro;
+      if (/\{rolle\}/.test(intro)) intro = fill(intro, { rolle: roles || T.rolle });
+      else if (roles) intro = intro.replace(/erfahrener Software-Entwickler|erfahrene[rn]? [^.]*?(?=\. )/, roles);
+      add('intro', [{ head: '', lines: [intro] }], [P2.role?.id]);
+    } else if (mode === 'brainstorm' || mode === 'custom') add('intro', [{ head: '', lines: [fill(T.intro, {})] }]);
+    else {
+      const { name, ctx } = appContext();
+      const round = own?.iterNo ? `Weiterentwicklung #${own.iterNo}` : 'aktueller Stand';
+      const roleOpt = P2.role && picked(P2.role).filter(o => !/Wie im Hauptprompt/.test(o.t));
+      const lines = [];
+      if (roleOpt && roleOpt.length) lines.push(fill(T.roleLine, { rolle: roleOpt.map(o => o.p || o.t).join(' und ') }));
+      lines.push(fill(T.intro, { name: name ? ` „${name}“` : '', round }));
+      add('intro', [{ head: '', lines }], [P2.role?.id]);
+      if (ctx) add('context', [{ head: '', lines: [ctx] }]);
+    }
+    // Brainstorming: ein Abschnitt je Grafik
+    if (mode === 'brainstorm') {
+      const bf = data.items.filter(f => f.type === 'frame' && f.phase === 'brainstorm' && f !== own).sort((a, b) => a.y - b.y || a.x - b.x);
+      const blocks = [], src = [];
+      bf.forEach(f => {
+        const P = collectParts(data.items.filter(i => PROMPT_TYPES.includes(i.type) && !i.hint && frameOf(i) === f && freeItem(i)));
+        const ls = [...P.notes, ...P.gallery.map(e2 => `${e2.label || 'Bild'}${e2.src ? ' (Bild lade ich hoch)' : ''}${e2.cap ? `: ${e2.cap}` : ''}`), ...P.blocks.map(b => PromptKit.blockLines(b, 'plain').join(' '))];
+        if (ls.length) { blocks.push({ head: `${cleanTitle(f.title).replace(/^\S+\s/, '')}:`, lines: ls.map(l => `- ${l.replace(/\n\s*/g, ' ')}`) }); src.push(f.id); }
+      });
+      add('bsgraphics', blocks, src);
+    }
+    // Standard-Bausteine
+    add('notes', [{ head: T.notesTitle, lines: P2.notes }], P2.noteItems.map(i => i.id));
+    const req = P2.req.map(([name, l]) => fill(T.reqLine, { name, werte: l.join(', ') }));
+    P2.have.forEach(hv => { if (hv.yes.length) req.push(fill(T.haveYes, { werte: hv.yes.join(', ') })); if (hv.no.length) req.push(fill(T.haveNo, { werte: hv.no.join(', ') })); });
+    add('req', req.length ? [{ head: T.reqTitle, lines: req }] : [], [...P2.req.map(r => r[2]?.id), ...P2.have.map(hv => hv.c.id)]);
+    add('features', P2.features.map(f => ({ head: fill(T.featTitle, { titel: f.title }), lines: f.rows.map(r => fill(T.featLine, { PRIO: (r.prio || 'mittel').toUpperCase(), prio: r.prio || 'mittel', text: r.t })) })), P2.features.map(f => f.it.id));
+    if (P2.refs.length) add('refs', [{ head: '', lines: [fill(T.refs, { n: `${P2.refs.length} Bild${P2.refs.length > 1 ? 'er' : ''}`, liste: P2.refs.map(r => r.caption || 'Bild').join(', ') })] }], P2.refs.map(r => r.id));
+    if (P2.gallery.length) {
+      const withImg = P2.gallery.filter(e2 => e2.src).length;
+      add('gallery', [{ head: withImg === 1 ? T.galTitleOne : withImg ? fill(T.galTitle, { n: withImg }) : T.galTitleNone, lines: P2.gallery.map((e2, k) => `${k + 1}. ${e2.label || 'Bild'}${e2.src ? '' : ' (ohne Bild)'}${e2.cap ? `: ${e2.cap}` : ''}`) }], [...new Set(P2.gallery.map(e2 => e2.g.id))]);
+    }
+    const blocks = [...P2.blocks, ...readingOrder(data.items.filter(i => i.type === 'pblock' && sum && i.promptId === sum.id && !i.off && !i.onlyVar && (i.text || '').trim() && sectionFrameOf(i)?.promptId !== sum.id))];
+    add('blocks', T.blocksTitle ? [{ head: T.blocksTitle, lines: blocks.flatMap((b, k) => [...(k ? [''] : []), ...PromptKit.blockLines(b, style, true)]) }] : blocks.map(b => ({ head: b.title || '', lines: PromptKit.blockLines(b, style) })), blocks.map(b => b.id));
+    add('work', P2.work.length ? [{ head: T.workTitle, lines: P2.work.map(w => fill(T.workLine, { text: w })) }] : [], P2.workItems.map(c => c.id));
+    add('tasks', P2.tasks.length ? [{ head: T.tasksTitle, lines: P2.tasks.map((t2, k) => fill(T.tasksLine, { nr: k + 1, text: t2 })) }] : [], [...P2.taskItems.map(c => c.id), ...P2.taskNotes.map(n => n.id)]);
+    if (mode === 'main') {
+      const aiF = data.items.filter(f => f.type === 'frame' && f.aiDecides && !f.phase && !inPhase(f));
+      if (aiF.length) add('aiDecide', [{ head: '', lines: [fill(T.aiDecide, { liste: aiF.map(f => cleanTitle(f.title)).join(', ') })] }], aiF.map(f => f.id));
+    }
+    // Frames als Abschnitte
+    const frames = sum ? framesOrdered().filter(f => f.promptId === sum.id) : [];
+    frames.forEach(f => {
+      const title = (f.promptHead || '').trim() || cleanTitle(f.title) || 'Abschnitt';
+      const items = sectionItems(f, sum); const lines = []; let prevMulti = false;
+      items.forEach(i => { const ls = itemLines(i, T, style); if (!ls.length) return; const multi = ls.length > 1; if (lines.length && (multi || prevMulti)) lines.push(''); lines.push(...ls); prevMulti = multi; });
+      add('f:' + f.id, [{ head: f.promptNoHead ? '' : title, lines }], items.map(i => i.id), title);
+      secs['f:' + f.id].noHead = !!f.promptNoHead; secs['f:' + f.id].frame = f;
+    });
+    (sum?.extra || []).forEach(x => add('x:' + x.id, [{ head: x.title || '', lines: String(x.text || '').split('\n') }], [], x.title || 'Eigener Abschnitt'));
+    // Hinweis, solange noch nichts ausgefüllt ist
+    const content = Object.values(secs).filter(s => !['intro', 'context', 'outro'].includes(s.key) && !(sum?.off || {})[s.key] && s.blocks.length);
+    if ((mode === 'main' ? !P2.req.length : !content.length) && T.emptyHint) add('emptyHint', [{ head: '', lines: [T.emptyHint] }]);
+    add('outro', [{ head: '', lines: [fill(T.outro, { name: appContext().name })] }]);
+    // Reihenfolge: gespeichert, sonst Standard; neue Abschnitte vor dem Abschluss einsortieren
+    const dyn = [...frames.map(f => 'f:' + f.id), ...(sum?.extra || []).map(x => 'x:' + x.id)];
+    const def = PromptKit.order(mode);
+    const order = (sum?.order || def).filter((k, n, a) => a.indexOf(k) === n && (def.includes(k) || dyn.includes(k)));
+    def.forEach((k, n) => { if (!order.includes(k)) { const prev = def.slice(0, n).reverse().find(p => order.includes(p)); order.splice(prev ? order.indexOf(prev) + 1 : 0, 0, k); } });
+    dyn.forEach(k => { if (!order.includes(k)) { const at = order.findIndex(x => x === 'emptyHint' || x === 'outro'); order.splice(at < 0 ? order.length : at, 0, k); } });
+    const raw = PromptKit.assemble(order.filter(k => secs[k] && !(sum?.off || {})[k]).map(k => secs[k]), style);
+    const V = boardVars(sum);
+    const res = PromptKit.resolveVars(raw, V.map);
+    const ov = sum?.override;
+    return { mode, style, T, P2, order, vars: V.list, generated: res.text, text: ov ? ov.text : res.text, missing: ov ? [] : res.missing, stale: !!ov && ov.base !== res.text,
+      sections: order.map(k => secs[k] || { key: k, title: PromptKit.SECTIONS[k]?.label || k, blocks: [], src: [] }) };
+  }
+  const buildPrompt = sum => promptModel(sum).text;
   // ---------- Klickbarer Prototyp --------------------------------------------
   const PR_DEV = { phone: { w: 420, h: 900, ic: '📱', t: 'Handy' }, tablet: { w: 860, h: 1200, ic: '📲', t: 'Tablet' }, desktop: { w: 1280, h: 860, ic: '🖥️', t: 'Desktop' } };
   const PR_SAMPLE = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Star Jumper</title>
@@ -742,7 +829,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
     updateVisual(it); refreshToc(); scheduleSave();
   }
   /** Auswahllisten wachsen automatisch, falls Optionen nicht hineinpassen (Frame wächst mit) */
-  const FIT_LISTS = ['choice', 'features', 'palette', 'devlog', 'gallery', 'bsmenu'];
+  const FIT_LISTS = ['choice', 'features', 'palette', 'devlog', 'gallery', 'bsmenu', 'pblock'];
   /** benötigte Höhe eines Textelements (Notiz, Text, Form) für seinen Inhalt */
   function measureText(it, n) {
     const tx = $('.wb-text', n); if (!tx || !(tx.textContent || '').trim()) return 0;
@@ -788,21 +875,253 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
     });
     if (changed) { drawLinks(); scheduleSave(); }
   }
+  // ---------- Prompt-Karten, Prompt-Studio & Satzbausteine -------------------
+  const fmtN = n => PromptKit.fmtN(n);
+  /** Kopfzeile + Text einer Prompt-Karte */
+  function summaryMeta(it, m) {
+    const st = PromptKit.stats(m.text); const L = PromptKit.lint(m.text, m);
+    return `<span>${fmtN(st.words)} Wörter · ~${fmtN(st.tokens)} Tokens</span>
+      <button class="sum-score s${L.score >= 80 ? 'g' : L.score >= 55 ? 'm' : 'b'}" data-studio="check" title="Prompt-Check öffnen">Check ${L.passed}/${L.total}</button>
+      ${it.style && it.style !== 'plain' ? `<span class="sum-tag">${it.style === 'md' ? 'Markdown' : 'XML'}</span>` : ''}
+      ${it.override ? `<button class="sum-ov ${m.stale ? 'stale' : ''}" data-studio="build" title="${m.stale ? 'Das Board hat sich nach deiner manuellen Bearbeitung geändert' : 'Manuell bearbeitete Fassung'}">✎ manuell${m.stale ? ' · Board geändert' : ''}</button>` : ''}
+      ${m.missing.length ? `<span class="sum-miss" title="Platzhalter ohne Wert">{${esc(m.missing[0])}}${m.missing.length > 1 ? ` +${m.missing.length - 1}` : ''}</span>` : ''}`;
+  }
+  function summaryHTML(it) {
+    const m = promptModel(it);
+    return `<div class="sum-head">${ic('sparkles', '#FFFFFF', 'ic sm')}<span class="sum-t">${esc(it.title || 'KI-Prompt')}</span>
+      <button class="emb-btn sum-studio" data-studio="build" title="Prompt-Studio: Bausteine, Formulierungen, Reihenfolge, Check & Verlauf">${ic('sliders-horizontal', '#FFFFFF', 'ic xs')} Studio</button>
+      <button class="emb-btn sum-copy" data-copy-prompt title="Prompt in die Zwischenablage kopieren">${ic('copy', '#FFFFFF', 'ic xs')} Kopieren</button></div>
+      <div class="sum-meta">${summaryMeta(it, m)}</div>
+      <pre class="sum-body">${esc(m.text)}</pre>`;
+  }
+  let studio = null;
   function refreshSummaries() {
+    varCache = null;
     data.items.filter(i => i.type === 'devlog').forEach(it => { const n = nodeOf(it.id); if (n) updateVisual(it); });
-    data.items.filter(i => i.type === 'summary').forEach(it => { const n = nodeOf(it.id); const b = n && $('.sum-body', n); if (b) b.textContent = buildPrompt(it); });
+    data.items.filter(i => i.type === 'summary').forEach(it => {
+      const n = nodeOf(it.id); if (!n) return; const m = promptModel(it);
+      const b = $('.sum-body', n); if (b && b.textContent !== m.text) b.textContent = m.text;
+      const mt = $('.sum-meta', n); if (mt) mt.innerHTML = summaryMeta(it, m);
+      const t = $('.sum-t', n); if (t) t.textContent = it.title || 'KI-Prompt';
+    });
+    data.items.filter(i => i.type === 'pblock').forEach(it => { const n = nodeOf(it.id); if (n) { const nb = $('.pb-body', n), nf = $('.pb-foot', n); if (nb) nb.innerHTML = pblockBody(it); if (nf) nf.innerHTML = pblockFoot(it); } });
+    data.items.filter(f => f.type === 'frame').forEach(f => { const n = nodeOf(f.id); if (!n) return; const old = $('.frame-pbadge', n); const html = framePromptBadge(f); if ((old?.outerHTML || '') !== html) { old?.remove(); if (html) $('.frame-title', n)?.insertAdjacentHTML('beforeend', html); } });
   }
-  async function copyPrompt(it) {
-    const txt = buildPrompt(it);
-    try { await navigator.clipboard.writeText(txt); toast('Prompt kopiert – jetzt in dein Vibe-Coding-Tool einfügen'); }
-    catch { const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); toast('Prompt kopiert'); }
+  async function copyText(txt) {
+    try { await navigator.clipboard.writeText(txt); return true; }
+    catch { const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok; }
   }
-  async function editSummary(it) {
-    const T2 = PHASE_TEXT[it.mode || 'main'];
-    const v = await openForm({ title: 'KI-Prompt anpassen', values: { title: it.title || 'KI-Prompt', intro: it.intro ?? T2.intro, outro: it.outro ?? T2.outro },
-      extra: '<p class="muted small" style="margin:-6px 0 12px">Dazwischen fügt die App automatisch deine Notizen mit „✦ Prompt“ und alle ausgewählten Optionen ein.</p>',
-      fields: [{ key: 'title', label: 'Überschrift' }, { key: 'intro', label: 'Einleitung', type: 'textarea', rows: 3 }, { key: 'outro', label: 'Abschluss / Anweisung', type: 'textarea', rows: 4 }] });
-    if (v) { pushUndo(); Object.assign(it, v); rerenderItem(it); }
+  /** Prompt kopieren und im Verlauf merken */
+  async function copyPrompt(it, txt = buildPrompt(it), record = true) {
+    await copyText(txt);
+    if (record && it) { const hs = it.history || []; if (hs[hs.length - 1]?.text !== txt) { it.history = [...hs, { at: new Date().toISOString(), text: txt }].slice(-25); scheduleSave(); } }
+    toast(record ? 'Prompt kopiert – jetzt in dein KI-Tool einfügen' : 'Kopiert');
+  }
+  function downloadPrompt(it, txt) {
+    const a2 = document.createElement('a'); a2.href = URL.createObjectURL(new Blob([txt], { type: 'text/markdown;charset=utf-8' }));
+    a2.download = (it.title || 'prompt').replace(/[^\wäöüÄÖÜß -]+/g, '').trim().replace(/\s+/g, '-') + '.md'; a2.click(); setTimeout(() => URL.revokeObjectURL(a2.href), 2000);
+  }
+  async function openInClaude(it, txt) {
+    await copyPrompt(it, txt);
+    const url = txt.length < 6000 ? 'https://claude.ai/new?q=' + encodeURIComponent(txt) : 'https://claude.ai/new';
+    window.open(url, '_blank', 'noopener');
+    if (txt.length >= 6000) toast('Prompt ist kopiert – in Claude einfach mit Strg+V einfügen');
+  }
+  /** Elemente, die in einen Prompt einfließen (für den Reiter „Quellen“) */
+  function promptSources(sum) {
+    const m = promptModel(sum); const ids = new Set(m.sections.flatMap(s => s.src || []));
+    const mode = sum.mode || 'main';
+    // auch ausgeschaltete Auswahllisten & Funktionslisten im Bereich anzeigen, damit man sie wieder einschalten kann
+    const scope = mode === 'main' ? data.items.filter(i => !inPhase(i) && freeItem(i)) : mode === 'custom' ? [] : data.items.filter(i => i !== sum && frameOf(i) === frameOf(sum) && freeItem(i));
+    scope.filter(i => ['choice', 'features', 'gallery', 'palette'].includes(i.type) || (i.type === 'note' && (i.promptInclude || i.taskNote))).forEach(i => ids.add(i.id));
+    data.items.filter(f => f.type === 'frame' && f.promptId === sum.id).forEach(f => sectionItems(f, sum).forEach(i => ids.add(i.id)));
+    data.items.filter(i => i.type === 'pblock' && i.promptId === sum.id).forEach(i => ids.add(i.id));
+    const ICON = { choice: '☑️', note: '🗒️', text: '🔤', features: '🧩', palette: '🎨', gallery: '🖼️', image: '📎', pblock: '✦', frame: '🖼' };
+    const inSec = i => !!sectionFrameOf(i);
+    return readingOrder([...ids].map(find).filter(i => i && i.type !== 'frame' && i.type !== 'summary')).map(i => {
+      const base = { id: i.id, type: i.type, icon: ICON[i.type] || '◻️' };
+      if (i.type === 'choice') {
+        const p = picked(i);
+        const opts = (i.section === 'work' || i.section === 'tasks') ? (i.options || []).map((o, k) => ({ i: k, t: o.t, on: o.on, p: o.p || '', def: o.p0 ?? o.p ?? (i.section === 'work' ? `${i.label || i.title}: ${o.t}` : o.t) })).filter(o => o.on) : [];
+        return { ...base, title: i.title || 'Auswahlliste', label: i.label || '', canLabel: !i.section, include: !i.noPrompt, preview: p.length ? p.map(optText).join(', ') : '(noch nichts ausgewählt)', options: opts };
+      }
+      if (i.type === 'features') return { ...base, title: i.title || 'Funktionen', label: i.label || '', canLabel: true, include: !i.noPrompt, preview: `${(i.rows || []).filter(r => !r.done).length} offene Funktion(en)` };
+      if (i.type === 'palette' || i.type === 'gallery') return { ...base, title: i.title || '', include: !i.noPrompt };
+      if (i.type === 'pblock') return { ...base, title: i.title || (i.text || '').split('\n')[0].slice(0, 50) || 'Satzbaustein', include: !i.off, preview: PromptKit.blockLines(i).join('\n').slice(0, 400) };
+      const first = ((i.ph || i.text || '').split('\n')[0] || '').slice(0, 60);
+      return { ...base, title: first || 'Notiz', include: inSec(i) ? i.promptInclude !== false : !!i.promptInclude, preview: (noteLine(i) || '').slice(0, 400) };
+    });
+  }
+  function setPromptSource(id, ch) {
+    const i = find(id); if (!i) return;
+    if (ch.include != null) {
+      if (['choice', 'features', 'palette', 'gallery'].includes(i.type)) i.noPrompt = !ch.include;
+      else if (i.type === 'pblock') i.off = !ch.include;
+      else i.promptInclude = ch.include;
+    }
+    if (ch.label != null) i.label = ch.label;
+    if (ch.optP) { const [k, val] = ch.optP; const o = i.options?.[k]; if (o) { if (o.p0 === undefined) o.p0 = o.p ?? null; if (val.trim()) o.p = val; else if (o.p0) o.p = o.p0; else delete o.p; } }
+    updateVisual(i); refreshSummaries(); scheduleSave();
+  }
+  /** Prompt-Studio für eine Prompt-Karte öffnen */
+  function openPromptStudio(sum, tab) {
+    if (!sum) return;
+    const snap = snapshot(); let dirty = false;
+    const touch = () => { if (!dirty) { pushUndo(snap); dirty = true; } };
+    const changed = () => { const n = nodeOf(sum.id); if (n) { const t = $('.sum-t', n); if (t) t.textContent = sum.title || 'KI-Prompt'; } refreshSummaries(); scheduleSave(); };
+    studio = PromptKit.openStudio({
+      sum, tab,
+      model: () => { varCache = null; return promptModel(sum); },
+      fields: key => {
+        const mode = sum.mode || 'main'; const T = tplOf(sum); const D = PromptKit.defaults(mode);
+        return (PromptKit.SECTIONS[key]?.fields || []).filter(k => !PromptKit.FIELDS[k].modes || PromptKit.FIELDS[k].modes.includes(mode)).map(k => ({ key: k, ...PromptKit.FIELDS[k], value: T[k] ?? '', def: D[k] ?? '' }));
+      },
+      sources: () => promptSources(sum),
+      change: fn => { touch(); fn(sum); changed(); },
+      setFrame: (id, props) => { const f = find(id); if (!f) return; touch(); Object.entries(props).forEach(([k, v]) => { if (v == null || v === '') delete f[k]; else f[k] = v; }); updateVisual(f); changed(); },
+      setSource: (id, ch) => { touch(); setPromptSource(id, ch); },
+      addFrame: async () => {
+        const frs = framesOrdered().filter(f => f.promptId !== sum.id && !f.phase && !f.aiDecides);
+        if (!frs.length) { toast('Kein weiterer Frame vorhanden – lege mit „Neuer Abschnitts-Frame“ einen an'); return false; }
+        const id = await choose('Frame als Abschnitt hinzufügen', frs.map(f => ({ value: f.id, label: cleanTitle(f.title) || 'Frame', desc: isSectionFrame(f) ? `Gehört bisher zu „${find(f.promptId).title}“` : `${sectionItems(f, sum).length} Elemente`, icon: 'frame' })));
+        if (!id) return false; touch(); find(id).promptId = sum.id; updateVisual(find(id)); changed(); return true;
+      },
+      newSectionFrame: async () => { const v = await openForm({ title: 'Neuer Abschnitt', values: { t: 'Neuer Abschnitt' }, fields: [{ key: 't', label: 'Titel (= Überschrift im Prompt)', required: true }] }); if (!v) return null; touch(); const f = addSectionFrame(sum, v.t); changed(); return f.id; },
+      blockInto: async fid => { const f = find(fid); if (!f) return; touch(); await addPBlock(null, f, true); changed(); },
+      flyTo: id => { const it = find(id); if (!it) return; flyTo(it, 120); select(id); },
+      editBlock: id => editPBlock(find(id)),
+      copy: (txt, record = true) => copyPrompt(sum, txt, record),
+      download: txt => downloadPrompt(sum, txt),
+      openClaude: txt => openInClaude(sum, txt),
+      aiImprove: async txt => { const r = await window.AI.generate('promptopt', txt); if (r && !r.text) toast('Die KI hat keinen Text geliefert'); return r?.text || null; },
+      saveDefaults: async () => {
+        const mode = sum.mode || 'main'; const T = tplOf(sum); const F = PromptKit.defaults(mode, true); const all = { ...getSetting('promptTpl', {}) };
+        all[mode] = Object.fromEntries(Object.keys(PromptKit.FIELDS).filter(k => T[k] != null && T[k] !== F[k]).map(k => [k, T[k]]));
+        await setSetting('promptTpl', all); refreshSummaries();
+      },
+      onClose: () => { studio = null; const n = nodeOf(sum.id); if (n) updateVisual(sum); renderProps(); },
+    });
+  }
+
+  // ---------- Satzbaustein (Werkzeug ✦) --------------------------------------
+  const FMT_LABEL = Object.fromEntries(PromptKit.FMTS);
+  function pblockBody(it) {
+    const vars = boardVars().map;
+    const txt = esc(it.text || '').replace(/\{([^{}\n]{1,50})\}/g, (m, k) => { const v = vars.get(PromptKit.norm(k.replace(/&amp;/g, '&'))); return `<span class="pb-var ${v ? 'ok' : 'miss'}" title="${v ? esc(v.slice(0, 160)) : 'Noch ohne Wert'}">{${k}}</span>`; })
+      .replace(/\[…\]/g, '<span class="pb-gap">[…]</span>');
+    return txt.trim() ? txt : '<span class="pb-ph">Doppelklick, um Text zu schreiben …</span>';
+  }
+  function pblockFoot(it) {
+    const tgt = isPromptCard(it.promptId) ? find(it.promptId) : null; const sf = sectionFrameOf(it);
+    const where = it.onlyVar ? `nur Platzhalter {${it.var || '?'}}` : it.off ? 'inaktiv – fließt nicht ein' : tgt ? `→ ✦ ${tgt.title || 'KI-Prompt'}` : sf ? `→ ✦ ${find(sf.promptId).title || 'KI-Prompt'} · ${cleanTitle(sf.title)}` : '→ automatisch (nach Position)';
+    return `${esc(where)}${it.var && !it.onlyVar ? ` · <b>{${esc(it.var)}}</b>` : ''}`;
+  }
+  /** Satzbaustein einfügen – in einen Frame (wächst mit) oder in die Bildmitte */
+  async function addPBlock(pos, frame, ask = true) {
+    const s = ask ? await PromptKit.pickSnippet('✦ Satzbaustein einfügen') : { title: '', text: '', fmt: 'text' };
+    if (!s) return null;
+    const sel = selected && find(selected);
+    const target = frame || (sel?.type === 'frame' ? sel : null);
+    pushUndo();
+    const it = { id: uid(), type: 'pblock', title: target && isSectionFrame(target) ? '' : (s.title || ''), text: s.text || '', fmt: s.fmt || 'text', w: 420, h: 150 };
+    if (target) {
+      const kids = data.items.filter(c => c.type !== 'frame' && c.type !== 'lane' && innerFrameOf(c) === target);
+      it.w = Math.max(200, Math.min(target.w - 48, 640)); it.x = target.x + 24;
+      it.y = kids.length ? Math.max(...kids.map(c => c.y + c.h)) + 18 : target.y + 40;
+      const need = it.y + it.h + 24 - target.y;
+      if (need > target.h) {
+        const old = target.y + target.h; const lane = data.items.find(l => l.type === 'lane' && !l.guide && inside({ ...target, h: 1 }, l));
+        const grow = need - target.h; target.h = need;
+        if (lane) shiftBelow(target, old, grow);
+      }
+    } else { const p = pos || viewCenter(); it.x = Math.round(p.x - it.w / 2); it.y = Math.round(p.y - it.h / 2); }
+    data.items.push(it); selected = it.id; multi = [it.id]; setTool('select'); render(); scheduleSave();
+    if (!s.text) setTimeout(() => editPBlock(it), 30); else refreshSummaries();
+    return it;
+  }
+  async function editPBlock(it) {
+    if (!it) return;
+    const sum = isPromptCard(it.promptId) ? find(it.promptId) : (sectionFrameOf(it) ? find(sectionFrameOf(it).promptId) : null);
+    const style = sum?.style || 'plain';
+    const v = await PromptKit.editBlock(it, {
+      prompts: promptCards().map(p => ({ id: p.id, title: p.title || 'KI-Prompt' })), vars: boardVars().list,
+      preview: val => PromptKit.resolveVars(PromptKit.blockLines(val, style, true).join('\n'), boardVars().map).text || '(leer)',
+    });
+    if (!v) return;
+    pushUndo(); Object.assign(it, v); ['promptId', 'var'].forEach(k => { if (!it[k]) delete it[k]; }); if (!it.onlyVar) delete it.onlyVar; if (!it.off) delete it.off;
+    updateVisual(it); refreshSummaries(); renderProps(); scheduleSave();
+  }
+
+  // ---------- Prompt erstellen (Werkzeug ✨) ----------------------------------
+  /** freie Fläche rechts neben allem, was schon auf dem Board liegt */
+  function freeSpot() {
+    const its = data.items;
+    if (!its.length) { const c = viewCenter(); return { x: Math.round(c.x - 600), y: Math.round(c.y - 300) }; }
+    return { x: Math.max(...its.map(i => i.x + i.w)) + 200, y: Math.min(...its.map(i => i.y)) };
+  }
+  /** neuen Abschnitts-Frame (mit leerem Satzbaustein) unter dem letzten Abschnitt anlegen */
+  function addSectionFrame(sum, title, preset = {}) {
+    const secs = framesOrdered().filter(f => f.promptId === sum.id);
+    const last = secs[secs.length - 1];
+    const w = last ? last.w : 680; const x = last ? last.x : sum.x - w - 80; const y = last ? last.y + last.h + 50 : sum.y;
+    const f = { id: uid(), type: 'frame', x, y, w, h: 210, color: '#FFFFFF', title, promptId: sum.id, order: (last?.order ?? 900) + 1 };
+    const b = { id: uid(), type: 'pblock', title: '', text: preset.text || '', fmt: preset.fmt || 'text', x: x + 24, y: y + 40, w: w - 48, h: 140 };
+    data.items.unshift(f); data.items.push(b); render(); setTimeout(() => editPBlock(b), 30);
+    return f;
+  }
+  async function promptMenu() {
+    const sel = selItems(); const selFrames = sel.filter(i => i.type === 'frame');
+    const cards = promptCards();
+    const v = cards.length || selFrames.length ? await choose('✦ KI-Prompts', [
+      { value: 'new', label: 'Neuen Prompt erstellen', desc: 'Frames werden zu Abschnitten – alles darin fließt in den Prompt', icon: 'wand-sparkles' },
+      ...(selFrames.length ? [{ value: 'assign', label: `${selFrames.length} ausgewählte${selFrames.length === 1 ? 'n Frame' : ' Frames'} einem Prompt zuordnen`, desc: 'als Abschnitt(e) eines bestehenden oder neuen Prompts', icon: 'frame' }] : []),
+      { value: 'block', label: 'Satzbaustein einfügen', desc: 'Aus der Bibliothek oder leer (Taste S)', icon: 'text-quote' },
+      ...cards.map(p => ({ value: 'open:' + p.id, label: `Prompt-Studio: ${p.title || 'KI-Prompt'}`, desc: `${PromptKit.modeLabel(p.mode || 'main')} · ${fmtN(PromptKit.stats(buildPrompt(p)).words)} Wörter`, icon: 'sliders-horizontal' })),
+    ]) : 'new';
+    if (!v) return;
+    if (v === 'block') return addPBlock();
+    if (v.startsWith('open:')) { const p = find(v.slice(5)); flyTo(p, 120); select(p.id); return openPromptStudio(p); }
+    if (v === 'assign') {
+      const pick = await choose('Welchem Prompt zuordnen?', [...cards.map(p => ({ value: p.id, label: p.title || 'KI-Prompt', desc: PromptKit.modeLabel(p.mode || 'main'), icon: 'sparkles' })), { value: '__new', label: 'Neuer Prompt', desc: 'Die Frames werden seine Abschnitte', icon: 'wand-sparkles' }]);
+      if (!pick) return;
+      if (pick === '__new') return createPrompt(true);
+      pushUndo(); readingOrder(selFrames).forEach(f => { f.promptId = pick; }); render(); scheduleSave(); return toast(`Zugeordnet – „${find(pick).title}“ hat jetzt ${framesOrdered().filter(f => f.promptId === pick).length} Abschnitt(e)`);
+    }
+    return createPrompt(selFrames.length > 0);
+  }
+  async function createPrompt(hasSel) {
+    const selFrames = readingOrder(selItems().filter(i => i.type === 'frame'));
+    const cfg = await PromptKit.newPromptDialog(hasSel && selFrames.length > 0); if (!cfg) return;
+    pushUndo();
+    const sum = { id: uid(), type: 'summary', mode: 'custom', title: cfg.name, w: 600, h: 640 };
+    if (cfg.style !== 'plain') sum.style = cfg.style;
+    if (cfg.src === 'sel' && selFrames.length) {
+      const b = bbox(selFrames); Object.assign(sum, { x: b.x + b.w + 100, y: b.y, h: Math.max(520, Math.min(b.h, 1100)) });
+      selFrames.forEach(f => { f.promptId = sum.id; });
+      sum.order = ['intro', 'blocks', ...selFrames.map(f => 'f:' + f.id), 'emptyHint', 'outro'];
+      data.items.push(sum); render(); scheduleSave(); flyTo(bbox([...selFrames, sum]), 60); select(sum.id);
+      return toast('Prompt erstellt – alles in den Frames fließt jetzt ein');
+    }
+    const secs = cfg.sections.length ? cfg.sections : [{ title: 'Abschnitt 1', text: '' }];
+    const W = 640, FH = 230, G = 50; const o = freeSpot(); const made = [];
+    secs.forEach((s, k) => {
+      const col = cfg.layout === 'row' ? k : cfg.layout === 'grid' ? k % 2 : 0, row = cfg.layout === 'row' ? 0 : cfg.layout === 'grid' ? Math.floor(k / 2) : k;
+      const x = o.x + col * (W + G), y = o.y + row * (FH + G);
+      const f = { id: uid(), type: 'frame', x, y, w: W, h: FH, color: '#FFFFFF', title: `${k + 1} · ${s.title}`, promptHead: s.title, promptId: sum.id, order: 900 + k };
+      const bl = { id: uid(), type: 'pblock', title: '', text: s.text || '', fmt: s.fmt || 'text', x: x + 24, y: y + 44, w: W - 48, h: 150 };
+      made.push(f, bl);
+    });
+    const fb = bbox(made); Object.assign(sum, { x: fb.x + fb.w + 100, y: fb.y, h: Math.max(560, Math.min(fb.h, 1200)) });
+    sum.order = ['intro', 'blocks', ...made.filter(i => i.type === 'frame').map(f => 'f:' + f.id), 'emptyHint', 'outro'];
+    data.items.unshift(...made.filter(i => i.type === 'frame')); data.items.push(...made.filter(i => i.type !== 'frame'), sum);
+    render(); scheduleSave(); flyTo(bbox([...made, sum]), 60); select(sum.id);
+    toast('Prompt erstellt – schreib in die Frames, der Prompt rechts baut sich live auf');
+  }
+  /** Badge im Frame-Titel: „✦ Prompt · Abschnitt n“ */
+  function framePromptBadge(f) {
+    if (!isSectionFrame(f)) return '';
+    const p = find(f.promptId); const n = framesOrdered().filter(x => x.promptId === p.id).indexOf(f) + 1;
+    return `<span class="frame-pbadge" data-studio-of="${p.id}" title="Abschnitt ${n} von „${esc(p.title || 'KI-Prompt')}“ – alles in diesem Frame fließt ein. Klick öffnet das Prompt-Studio.">✦ ${esc(p.title || 'KI-Prompt')} · ${n}</span>`;
   }
 
   // ---------- Stift (freihand) --------------------------------------------
@@ -1022,8 +1341,14 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
         d.innerHTML = `<div class="slot-in" data-act="slot-pick">${ic('image-plus', '#8A85A0', 'ic')}<b>${esc(it.label || 'Bild')}</b><span>Klicken oder Bild hierher ziehen</span></div>`;
         break;
       case 'summary':
-        d.innerHTML = `<div class="sum-head">${ic('sparkles', '#FFFFFF', 'ic sm')}<span>${esc(it.title || 'KI-Prompt')}</span><button class="emb-btn sum-copy" data-copy-prompt title="Prompt in die Zwischenablage kopieren">${ic('copy', '#FFFFFF', 'ic xs')} Kopieren</button></div>
-          <pre class="sum-body">${esc(buildPrompt(it))}</pre>`;
+        d.innerHTML = summaryHTML(it);
+        break;
+      case 'pblock':
+        d.style.setProperty('--acc', it.color || '#9333EA');
+        if (it.off) d.classList.add('off');
+        d.innerHTML = `<div class="pb-head"><span class="pb-ic">✦</span><b>${esc(it.title || 'Satzbaustein')}</b><em>${esc(FMT_LABEL[it.fmt || 'text'] || '')}</em>
+          <button class="pb-tog ${it.off ? '' : 'on'}" data-act="pb-toggle" title="${it.off ? 'Einschalten – fließt in den Prompt ein' : 'Ausschalten – bleibt auf dem Board, fließt aber nicht ein'}">${it.off ? 'aus' : 'an'}</button></div>
+          <div class="pb-body">${pblockBody(it)}</div><div class="pb-foot">${pblockFoot(it)}</div>`;
         break;
       case 'draw':
         d.innerHTML = `<svg class="draw" viewBox="0 0 ${it.vw} ${it.vh}" preserveAspectRatio="none"><path d="${smoothPath(it.pts)}" style="fill:none;stroke:${it.color || '#7C3AED'};stroke-width:${it.width || 4};stroke-linecap:round;stroke-linejoin:round;${it.dashed ? 'stroke-dasharray:10 8;' : ''}"/></svg>`; break;
@@ -1036,7 +1361,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
         d.style.background = it.color || '#FFFFFF';
         const sp = it.preset && SOCIAL_PRESETS.find(x => x.key === it.preset);
         d.innerHTML = `<div class="frame-title">${ic(sp ? sp.icon : 'frame', '#8A85A0', 'ic xs')} ${esc(it.title || 'Frame')}${it.export ? ` <em>${it.export.w}×${it.export.h}</em>` : ''}
-          <button class="frame-btn" data-frame-export title="Als Bild exportieren">${ic('download', '#7C3AED', 'ic xs')}</button>${it.canAi ? `<button class="frame-ai ${it.aiDecides ? 'on' : ''}" data-frame-ai title="${it.aiDecides ? 'Wieder selbst festlegen' : 'Diesen Punkt der KI überlassen und ausblenden'}">🤖 ${it.aiDecides ? 'KI entscheidet' : 'KI entscheiden lassen'}</button>` : ''}</div>
+          <button class="frame-btn" data-frame-export title="Als Bild exportieren">${ic('download', '#7C3AED', 'ic xs')}</button>${framePromptBadge(it)}${it.canAi ? `<button class="frame-ai ${it.aiDecides ? 'on' : ''}" data-frame-ai title="${it.aiDecides ? 'Wieder selbst festlegen' : 'Diesen Punkt der KI überlassen und ausblenden'}">🤖 ${it.aiDecides ? 'KI entscheidet' : 'KI entscheiden lassen'}</button>` : ''}</div>
           ${it.safe && it.showSafe !== false ? `<div class="safe-zone sz-${it.safe}"></div>` : ''}
           ${it.aiDecides ? `<div class="frame-aibox"><b>🤖 Die KI entscheidet hier selbst</b><span>Der Punkt ist ausgeblendet. Im Prompt steht, dass die KI hier eine sinnvolle, einfache Lösung wählt.</span><button data-frame-ai>Doch selbst festlegen</button></div>` : ''}`;
         break;
@@ -1306,6 +1631,10 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
     world.addEventListener('click', e => {
       const cp = e.target.closest('[data-copy-prompt]');
       if (cp) { e.stopPropagation(); return copyPrompt(find(cp.closest('.wb-item').dataset.id)); }
+      const so = e.target.closest('[data-studio]');
+      if (so) { e.stopPropagation(); return openPromptStudio(find(so.closest('.wb-item').dataset.id), so.dataset.studio || 'build'); }
+      const sb = e.target.closest('[data-studio-of]');
+      if (sb) { e.stopPropagation(); return openPromptStudio(find(sb.dataset.studioOf)); }
       const fx = e.target.closest('[data-frame-export]');
       if (fx) { e.stopPropagation(); return openFrameExport(find(fx.closest('.wb-item').dataset.id)); }
       const btn = e.target.closest('[data-cal],[data-open],[data-html-edit],[data-html-reload]'); if (!btn) return;
@@ -1407,7 +1736,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
     }
     if (it.type === 'embed' && !e.target.closest('.emb-head')) { select(it.id); return; }
     if (it.type === 'html' && !e.target.closest('.html-head')) { select(it.id); return; }
-    if (e.target.closest('.emb-btn, .wb-linkbadge, .frame-btn, .sum-copy')) { select(it.id); return; }
+    if (e.target.closest('.emb-btn, .wb-linkbadge, .frame-btn, .sum-copy, [data-studio], [data-studio-of]')) { select(it.id); return; }
     if (!(multi.length > 1 && multi.includes(it.id))) {
       if (it.group) selectMany(groupMembers(it)); else select(it.id);
     }
@@ -1511,7 +1840,8 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
     if (it.type === 'frame') return renameFrame(it);
     if (it.type === 'icon') return openIconPicker(it);
     if (it.type === 'choice') return editChoice(it);
-    if (it.type === 'summary') return editSummary(it);
+    if (it.type === 'summary') return openPromptStudio(it);
+    if (it.type === 'pblock') return editPBlock(it);
     if (['features', 'palette', 'imgslot', 'devlog', 'gallery', 'bsmenu'].includes(it.type)) return; // werden per Einzelklick bedient
     if (it.type === 'lane') return editLane(it);
     if (it.type === 'image') { replaceImageTarget = it; return $('.wb-file', root).click(); }
@@ -1548,7 +1878,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
       tx.oninput = null; root.classList.remove('is-editing'); setTool(tool);
       tx.contentEditable = 'false'; node.classList.remove('editing');
       const val = tx.innerText.replace(/ /g, ' ').replace(/\n$/, '');
-      if (val !== (it.text || '')) { pushUndo(); it.text = val; scheduleSave(); if (it.promptInclude) refreshSummaries(); }
+      if (val !== (it.text || '')) { pushUndo(); it.text = val; scheduleSave(); refreshSummaries(); }
       if (it.type === 'text' && !val.trim()) removeSelected(id);
     };
     tx.addEventListener('blur', finish, { once: true });
@@ -1620,7 +1950,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
         <div class="p-row"><button class="pbtn danger" data-p="delete">Löschen</button></div>`;
     } else {
       const type = it.type;
-      const names = { bsmenu: 'Grafik-Baukasten', gallery: 'Bilder mit Erklärung', proto: 'Prototyp', lane: 'Phase', devlog: 'Entwicklungsverlauf', features: 'Funktionsliste', palette: 'Farbpalette', imgslot: 'Bild-Platzhalter', choice: 'Auswahlliste', summary: 'KI-Prompt (automatisch)', draw: 'Zeichnung', note: 'Haftnotiz', text: 'Text', rect: 'Rechteck', ellipse: 'Kreis', diamond: 'Raute', shape: SHAPE_DEFS[it.shape]?.[0] || 'Form', icon: 'Icon', image: 'Bild', frame: 'Frame / Folie',
+      const names = { bsmenu: 'Grafik-Baukasten', gallery: 'Bilder mit Erklärung', proto: 'Prototyp', lane: 'Phase', devlog: 'Entwicklungsverlauf', features: 'Funktionsliste', palette: 'Farbpalette', imgslot: 'Bild-Platzhalter', choice: 'Auswahlliste', summary: 'KI-Prompt', pblock: 'Satzbaustein (KI-Prompt)', draw: 'Zeichnung', note: 'Haftnotiz', text: 'Text', rect: 'Rechteck', ellipse: 'Kreis', diamond: 'Raute', shape: SHAPE_DEFS[it.shape]?.[0] || 'Form', icon: 'Icon', image: 'Bild', frame: 'Frame / Folie',
         embed: EMBEDS[it.kind]?.label || 'Modul', design: DESIGNS[it.kind]?.label || 'Design', html: 'HTML-Visualisierung' };
       html = `<div class="p-title">${names[type]}</div>`;
       // Inhalt
@@ -1634,9 +1964,19 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
           ${[1, 2, 3].map(c => `<button class="pbtn ${(it.cols || 1) === c ? 'on' : ''}" data-chcols="${c}">${c} Sp.</button>`).join('')}</div>
         <label class="p-check"><input type="checkbox" data-chkinv="noPrompt" ${it.noPrompt ? '' : 'checked'}> ✦ Im KI-Prompt verwenden${it.label ? ` (als „${esc(it.label)}“)` : ''}</label>
         <div class="p-row"><button class="pbtn ${it.onlySelected ? 'on' : ''}" data-p="ch-only">Nur Ausgewähltes zeigen</button><button class="pbtn" data-p="ch-reset">Auswahl leeren</button><button class="pbtn" data-p="ch-fit">Höhe anpassen</button></div>`;
-      if (type === 'summary') html += `<div class="p-row"><button class="pbtn accent wide" data-p="sum-copy">${ic('copy', '#7C3AED', 'ic xs')} Prompt kopieren</button></div>
-        <div class="p-row"><button class="pbtn wide" data-p="sum-edit">Einleitung & Abschluss anpassen</button></div>
-        <div class="muted small">Sammelt automatisch alle ausgewählten Optionen und Notizen mit „In KI-Prompt übernehmen“.</div>`;
+      if (type === 'summary') html += `<div class="p-row"><button class="pbtn accent wide" data-p="sum-edit">${ic('sliders-horizontal', '#7C3AED', 'ic xs')} Prompt-Studio öffnen</button></div>
+        <div class="p-row"><button class="pbtn" data-p="sum-copy">${ic('copy', '#7C3AED', 'ic xs')} Kopieren</button><button class="pbtn" data-p="sum-claude">In Claude öffnen</button><button class="pbtn" data-p="sum-check">Check</button></div>
+        <div class="p-row"><button class="pbtn wide" data-p="sum-frame">＋ Abschnitts-Frame anlegen</button></div>
+        <div class="muted small">Im Studio passt du jeden Baustein an: Formulierungen, Reihenfolge, Format, eigene Abschnitte, Platzhalter – oder bearbeitest den fertigen Text frei.</div>`;
+      if (type === 'pblock') html += `<div class="p-row"><button class="pbtn accent wide" data-p="pb-edit">✦ Satzbaustein bearbeiten</button></div>
+        <div class="p-row"><button class="pbtn ${it.off ? '' : 'on'}" data-p="pb-toggle">${it.off ? 'Inaktiv' : 'Aktiv'}</button>${PromptKit.FMTS.map(([v, l]) => `<button class="pbtn ${(it.fmt || 'text') === v ? 'on' : ''}" data-pbfmt="${v}" title="${esc(l)}">${esc(l.split(' ')[0])}</button>`).join('')}</div>
+        <div class="r-row"><span>Gehört zu</span><select class="input sm" data-pbprompt><option value="">Automatisch (Position)</option>${promptCards().map(p => `<option value="${p.id}" ${it.promptId === p.id ? 'selected' : ''}>✦ ${esc(p.title || 'KI-Prompt')}</option>`).join('')}</select></div>
+        <div class="p-row"><button class="pbtn" data-p="pb-save">＋ In Bibliothek speichern</button></div>`;
+      if (type === 'frame') html += `<div class="p-sub">✦ KI-Prompt</div>
+        <div class="r-row"><span>Abschnitt von</span><select class="input sm" data-fprompt><option value="">– keinem Prompt –</option>${promptCards().map(p => `<option value="${p.id}" ${it.promptId === p.id ? 'selected' : ''}>✦ ${esc(p.title || 'KI-Prompt')}</option>`).join('')}<option value="__new">＋ Neuer Prompt …</option></select></div>
+        ${isSectionFrame(it) ? `<div class="p-row"><input class="input sm wide" data-txt="promptHead" value="${esc(it.promptHead || '')}" placeholder="Überschrift im Prompt (Standard: Frame-Titel)"></div>
+        <div class="p-row"><button class="pbtn" data-p="fp-block">＋ Satzbaustein hinein</button><button class="pbtn" data-p="fp-studio">Prompt-Studio</button></div>
+        <div class="muted small">Alles in diesem Frame wird zu einem Abschnitt im Prompt – in Lesereihenfolge.</div>` : ''}`;
       if (it.group) html += `<div class="p-row"><button class="pbtn" data-m="ungroup">Gruppierung aufheben</button></div>`;
       if (type === 'frame') html += `<div class="p-row"><button class="pbtn accent wide" data-p="save-frame">${ic('bookmark-plus', '#7C3AED', 'ic xs')} Als Frame-Vorlage speichern</button></div>`;
       if (type === 'frame') html += `<div class="p-row"><input class="input sm wide" data-txt="title" value="${esc(it.title || '')}" placeholder="Titel"></div>
@@ -1665,7 +2005,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
           + colorRow('Schrift', 'textColor', it.textColor || '#1F1B2E');
       }
       if (type === 'icon') html += colorRow('Farbe', 'color', it.color || '#7C3AED');
-      if (type === 'choice') html += colorRow('Akzentfarbe', 'color', it.color || '#7C3AED');
+      if (type === 'choice' || type === 'pblock') html += colorRow('Akzentfarbe', 'color', it.color || (type === 'pblock' ? '#9333EA' : '#7C3AED'));
       if (type === 'draw') html += colorRow('Strichfarbe', 'color', it.color || '#7C3AED') + rangeRow('Strichstärke', 'width', it.width || 4, 1, 40, 1) + `<div class="p-row"><button class="pbtn ${it.dashed ? 'on' : ''}" data-tog="dashed">Gestrichelt</button></div>`;
       if (type === 'embed') html += colorRow('Kopfzeile', 'headColor', it.headColor || '#7C3AED');
       if (type === 'html') html += colorRow('Kopfzeile', 'headColor', it.headColor || '#1F1B2E');
@@ -1679,7 +2019,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
       if (type !== 'frame') html += rangeRow('Drehung', 'rot', it.rot || 0, -180, 180, 1, '°');
       html += `<div class="p-row"><button class="pbtn ${it.shadow ? 'on' : ''}" data-tog="shadow">Schatten</button></div>`;
 
-      if (type === 'note' || type === 'text' || SHAPES.includes(type)) html += `<label class="p-check"><input type="checkbox" data-chk="promptInclude" ${it.promptInclude ? 'checked' : ''}> ✦ In KI-Prompt übernehmen</label>`;
+      if (type === 'note' || type === 'text' || SHAPES.includes(type)) { const sf = sectionFrameOf(it); html += `<label class="p-check"><input type="checkbox" data-chk="promptInclude" ${(sf ? it.promptInclude !== false : it.promptInclude) ? 'checked' : ''}> ✦ In KI-Prompt übernehmen${sf ? ` <span class="muted">(Abschnitt „${esc(cleanTitle(sf.title))}“)</span>` : ''}</label>`; }
       // Text
       if (TEXTUAL.includes(type)) {
         html += `<div class="p-sub">Text</div><div class="p-row"><button class="pbtn" data-p="fs-">A−</button><span class="fs-val">${it.fs || (type === 'text' ? 22 : 16)}px</span><button class="pbtn" data-p="fs+">A+</button>
@@ -1758,6 +2098,12 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
       const o = current(); if (!o) return;
       const t = e.target;
       if (t.dataset.cin || t.dataset.rng) { pendingSnap = null; renderProps(); return; }
+      if (t.dataset.fprompt !== undefined) {
+        if (t.value === '__new') { selectMany([o.id]); renderProps(); return createPrompt(true); }
+        pushUndo(); if (t.value) o.promptId = t.value; else { delete o.promptId; delete o.promptHead; }
+        updateVisual(o); refreshSummaries(); renderProps(); return scheduleSave();
+      }
+      if (t.dataset.pbprompt !== undefined) { pushUndo(); if (t.value) o.promptId = t.value; else delete o.promptId; updateVisual(o); refreshSummaries(); renderProps(); return scheduleSave(); }
       if (t.dataset.frameformat !== undefined) {
         commitSnap(); const sp = SOCIAL_PRESETS.find(x => x.key === t.value);
         if (sp) { o.preset = sp.key; o.export = { w: sp.w, h: sp.h }; o.safe = sp.safe || null; o.w = Math.round(sp.w * SOC_SCALE); o.h = Math.round(sp.h * SOC_SCALE); if (!o.title || /Folie|Frame/.test(o.title)) o.title = sp.label; }
@@ -1771,7 +2117,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
       if (t.dataset.chkinv) { setProp(o, t.dataset.chkinv, !t.checked); setTimeout(refreshSummaries, 0); }
       if (t.dataset.txt) setProp(o, t.dataset.txt, t.value);
       if (t.dataset.sel === 'anim' && t.value !== 'none') previewAnim(o);
-      if (t.dataset.chk === 'promptInclude') setTimeout(refreshSummaries, 0);
+      if (t.dataset.chk === 'promptInclude' || t.dataset.txt === 'promptHead') setTimeout(refreshSummaries, 0);
       liveUpdate(o); renderProps(); scheduleSave();
     });
     props.addEventListener('contextmenu', async e => {
@@ -1789,6 +2135,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
     const o = current(); if (!o) return;
     const d = b.dataset;
     if (d.valign) { pushUndo(); o.valign = d.valign; return rerenderItem(o); }
+    if (d.pbfmt) { pushUndo(); o.fmt = d.pbfmt; rerenderItem(o); return refreshSummaries(); }
     if (d.chmode) { pushUndo(); o.mode = d.chmode; if (o.mode === 'single') { let seen = false; o.options.forEach(x => { if (x.on && seen) x.on = false; if (x.on) seen = true; }); } rerenderItem(o); return refreshSummaries(); }
     if (d.chcols) { pushUndo(); o.cols = Number(d.chcols); o.h = choiceHeight(o); return rerenderItem(o); }
     if (d.corner) { pushUndo(); o.corners = { ...(o.corners || {}) }; o.corners[d.corner] = o.corners[d.corner] === false; if ((o.radius ?? 8) === 0) o.radius = 16; liveUpdate(o); renderProps(); return scheduleSave(); }
@@ -1833,7 +2180,15 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
       case 'ch-reset': pushUndo(); it.options.forEach(o => { o.on = false; }); if (it.onlySelected) it.h = choiceHeight(it); rerenderItem(it); return refreshSummaries();
       case 'ch-fit': pushUndo(); it.h = choiceHeight(it); return rerenderItem(it);
       case 'sum-copy': return copyPrompt(it);
-      case 'sum-edit': return editSummary(it);
+      case 'sum-edit': return openPromptStudio(it);
+      case 'sum-check': return openPromptStudio(it, 'check');
+      case 'sum-claude': return openInClaude(it, buildPrompt(it));
+      case 'sum-frame': { pushUndo(); addSectionFrame(it, 'Neuer Abschnitt'); scheduleSave(); return; }
+      case 'pb-edit': return editPBlock(it);
+      case 'pb-toggle': pushUndo(); it.off = !it.off; if (!it.off) delete it.off; updateVisual(it); refreshSummaries(); renderProps(); return scheduleSave();
+      case 'pb-save': await PromptKit.saveSnippet({ title: it.title || (it.text || '').slice(0, 30), text: it.text || '', fmt: it.fmt }); return toast('In der Bibliothek gespeichert');
+      case 'fp-block': return addPBlock(null, it);
+      case 'fp-studio': return openPromptStudio(find(it.promptId));
       case 'reshape': return toggleShapePicker(b, it);
       case 'dcontent': return editDesignContent(it);
       case 'hedit': return editHtml(it);
@@ -2176,18 +2531,71 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
     setTimeout(() => n.classList.remove('anim-' + it.anim), 1000);
   }
 
-  function removeSelected(id = selected) {
+  /** alles, was in einem Frame bzw. einer Phase liegt (inkl. verschachtelter Frames) */
+  const contentOf = c => data.items.filter(i => i !== c && i.type !== 'lane' && inside(i, c));
+  const laneOf = f => data.items.find(l => l.type === 'lane' && !l.guide && inside({ ...f, h: 1 }, l));
+  /** Phasen von links nach rechts neu nummerieren (Titel „3.2 · …“ und Folien-Reihenfolge) */
+  function renumberLanes() {
+    const lanes = data.items.filter(l => l.type === 'lane' && !l.guide).sort((a, b) => a.x - b.x);
+    lanes.forEach((l, k) => {
+      l.no = k + 1; l.last = k === lanes.length - 1;
+      data.items.filter(f => f.type === 'frame' && inside({ ...f, h: 1 }, { ...l, h: l.h + 4000 })).sort((a, b) => a.y - b.y).forEach((f, j) => {
+        const m = (f.title || '').match(/^\d+\.\d+( · .*)$/); if (m) f.title = `${l.no}.${j + 1}${m[1]}`;
+        if (f.order != null && f.order >= 100 && f.order < 10000 && f.phase !== 'iteration') f.order = l.no * 100 + j + 1;
+      });
+    });
+  }
+  /**
+   * Löschen – jedes Element ist löschbar. Bei Frames, Phasen und Prompts mit Abschnitten wird gefragt,
+   * ob der Inhalt mitgelöscht wird; danach rücken folgende Frames/Phasen nach.
+   */
+  async function removeSelected(id = selected) {
     if (!id) return;
-    if (multi.length > 1 && multi.includes(id)) {
-      pushUndo(); const ids = new Set(multi);
-      data.items = data.items.filter(i => !ids.has(i.id)); data.connectors = data.connectors.filter(c => !ids.has(c.from) && !ids.has(c.to));
-      multi = []; selected = null; render(); scheduleSave(); return;
+    if (findLink(id)) { pushUndo(); data.connectors = data.connectors.filter(c => c.id !== id); if (selected === id) selected = null; render(); return scheduleSave(); }
+    const items = (multi.length > 1 && multi.includes(id) ? multi : [id]).map(find).filter(Boolean); if (!items.length) return;
+    const boxes = items.filter(i => i.type === 'frame' || i.type === 'lane');
+    const prompts = items.filter(i => i.type === 'summary' && data.items.some(f => f.type === 'frame' && f.promptId === i.id));
+    const inner = new Set(); boxes.forEach(c => contentOf(c).forEach(k => { if (!items.includes(k)) inner.add(k.id); }));
+    const secFrames = prompts.flatMap(p => data.items.filter(f => f.type === 'frame' && f.promptId === p.id && !items.includes(f)));
+    let mode = 'all';
+    if (inner.size || secFrames.length) {
+      const one = items.length === 1 ? items[0] : null;
+      const title = one?.type === 'lane' ? `${one.guide ? 'Hinweisbox' : 'Phase'} „${one.t || ''}“ löschen?` : one?.type === 'frame' ? `Frame „${cleanTitle(one.title) || 'Frame'}“ löschen?` : one?.type === 'summary' ? `Prompt „${one.title || 'KI-Prompt'}“ löschen?` : `${items.length} Elemente löschen?`;
+      const inLane = boxes.some(b => b.type === 'lane' && !b.guide) || boxes.some(f => f.type === 'frame' && laneOf(f));
+      mode = await choose(title, [
+        secFrames.length && !boxes.length
+          ? { value: 'all', label: 'Prompt mit seinen Abschnitts-Frames löschen', desc: `${secFrames.length} Frame${secFrames.length === 1 ? '' : 's'} samt Inhalt`, icon: 'trash-2' }
+          : { value: 'all', label: one?.type === 'lane' ? 'Phase mit allen Frames und Inhalten löschen' : 'Mit allem Inhalt löschen', desc: `${inner.size + secFrames.length} weitere Element${inner.size + secFrames.length === 1 ? '' : 'e'}${inLane ? ' · die folgenden Frames/Phasen rücken nach' : ''}`, icon: 'trash-2' },
+        { value: 'only', label: secFrames.length && !boxes.length ? 'Nur die Prompt-Karte löschen' : one?.type === 'lane' ? 'Nur den Phasen-Hintergrund löschen' : 'Nur den Rahmen löschen', desc: secFrames.length && !boxes.length ? 'Die Frames bleiben als normale Frames stehen' : 'Der Inhalt bleibt erhalten', icon: 'square-dashed' },
+      ]);
+      if (!mode) return;
+    } else if (items.some(i => i.locked)) {
+      const ok = await choose(items.length === 1 ? 'Gesperrtes Element löschen?' : 'Auswahl enthält gesperrte Elemente', [{ value: 'yes', label: 'Trotzdem löschen', desc: 'Gesperrt heißt nur: nicht versehentlich verschieben', icon: 'trash-2' }]);
+      if (!ok) return;
     }
     pushUndo();
-    if (findLink(id)) data.connectors = data.connectors.filter(c => c.id !== id);
-    else { data.items = data.items.filter(i => i.id !== id); data.connectors = data.connectors.filter(c => c.from !== id && c.to !== id); }
-    if (selected === id) selected = null;
-    render(); scheduleSave();
+    const del = new Set(items.map(i => i.id));
+    if (mode === 'all') {
+      inner.forEach(k => del.add(k));
+      secFrames.forEach(f => { del.add(f.id); contentOf(f).forEach(k => del.add(k.id)); });
+      // Lücken schließen: Phasen rücken nach links, Frames in einer Phase rücken nach oben
+      const lanes = boxes.filter(l => l.type === 'lane' && !l.guide).sort((a, b) => b.x - a.x);
+      lanes.forEach(L => {
+        const next = data.items.filter(l => l.type === 'lane' && !l.guide && !del.has(l.id) && l.x > L.x).sort((a, b) => a.x - b.x)[0];
+        if (next) { const dx = next.x - L.x; data.items.forEach(i => { if (!del.has(i.id) && i.x >= L.x + L.w - 1 && i.y >= L.y - 40) i.x -= dx; }); }
+      });
+      [...boxes, ...secFrames].filter(f => f.type === 'frame').sort((a, b) => b.y - a.y).forEach(F => {
+        const lane = laneOf(F); if (!lane || del.has(lane.id)) return;
+        const inLane = i => i.x >= lane.x - 1 && i.x + i.w <= lane.x + lane.w + 1;
+        const next = data.items.filter(f => f.type === 'frame' && !del.has(f.id) && inLane(f) && f.y > F.y).sort((a, b) => a.y - b.y)[0];
+        if (next) { const dy = next.y - F.y; data.items.forEach(i => { if (!del.has(i.id) && i.type !== 'lane' && inLane(i) && i.y >= F.y + F.h - 1) i.y -= dy; }); }
+      });
+    }
+    data.items = data.items.filter(i => !del.has(i.id));
+    data.connectors = data.connectors.filter(c => !del.has(c.from) && !del.has(c.to));
+    if (boxes.some(b => b.type === 'lane' || laneOf(b))) renumberLanes();
+    multi = []; selected = null; render(); scheduleSave();
+    if (del.size > 1) toast(`${del.size} Elemente gelöscht · Strg+Z macht es rückgängig`);
   }
 
   async function convert(it, what) {
@@ -2616,7 +3024,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
   function updateCtxBar() {
     const bar = $('.wb-ctx', root); if (!bar) return;
     const items = selItems();
-    const interactive = items.length === 1 && ['choice', 'features', 'palette', 'imgslot', 'summary', 'devlog', 'lane', 'proto', 'gallery', 'bsmenu'].includes(items[0].type); // dort würde die Leiste darüberliegende Listen verdecken
+    const interactive = items.length === 1 && ['choice', 'features', 'palette', 'imgslot', 'summary', 'devlog', 'proto', 'gallery', 'bsmenu'].includes(items[0].type); // dort würde die Leiste darüberliegende Listen verdecken
     if (!items.length || P.active || drag || tool !== 'select' || interactive) { bar.classList.add('hidden'); return; }
     const one = items.length === 1 ? items[0] : null;
     const key = items.map(i => i.id + (i.locked ? 'L' : '') + i.type).join(',');
@@ -2639,13 +3047,14 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
       ${one?.type === 'design' ? `<button class="cb" data-cb="design" title="Inhalt bearbeiten">${ic('pencil', '#4B4563', 'ic sm')}<span>Inhalt</span></button><i class="cb-sep"></i>` : ''}
       ${one?.type === 'choice' ? `<button class="cb" data-cb="choice" title="Optionen bearbeiten (Doppelklick)">${ic('list-checks', '#4B4563', 'ic sm')}<span>Optionen</span></button><i class="cb-sep"></i>` : ''}
       ${one?.type === 'summary' ? `<button class="cb" data-cb="prompt" title="Prompt kopieren">${ic('copy', '#4B4563', 'ic sm')}<span>Prompt kopieren</span></button><i class="cb-sep"></i>` : ''}
+      ${one?.type === 'pblock' ? `<button class="cb" data-cb="pblock" title="Satzbaustein bearbeiten (Doppelklick)">${ic('pencil', '#4B4563', 'ic sm')}<span>Bearbeiten</span></button><i class="cb-sep"></i>` : ''}
       ${one?.type === 'html' ? `<button class="cb" data-cb="html" title="Code bearbeiten">${ic('code-xml', '#4B4563', 'ic sm')}<span>Code</span></button><i class="cb-sep"></i>` : ''}
       ${one?.type === 'frame' ? `<button class="cb" data-cb="export" title="Frame als Bild exportieren">${ic('download', '#4B4563', 'ic sm')}<span>Export</span></button><i class="cb-sep"></i>` : ''}
       ${colorable ? `${quick.map(([f, s2]) => `<button class="qc" data-cbq="${f}|${s2}" style="--f:${f};--s:${s2}" title="Farbe"></button>`).join('')}
         <label class="sw custom cb-custom" title="Eigene Farbe"><input type="color" data-cbc value="#7C3AED"></label><i class="cb-sep"></i>` : ''}
       ${textual ? `<button class="cb" data-cb="fs-" title="Schrift kleiner">A−</button><button class="cb" data-cb="fs+" title="Schrift größer">A+</button><button class="cb ${one.bold ? 'on' : ''}" data-cb="bold" title="Fett"><b>B</b></button><i class="cb-sep"></i>` : ''}
       ${items.length > 1 ? `<button class="cb" data-cb="group" title="Gruppieren (Strg+G)">${ic('group', '#4B4563', 'ic sm')}</button><button class="cb" data-cb="dist-h" title="Horizontal gleich verteilen">${ic('align-horizontal-space-between', '#4B4563', 'ic sm')}</button><button class="cb" data-cb="dist-v" title="Vertikal gleich verteilen">${ic('align-vertical-space-between', '#4B4563', 'ic sm')}</button><i class="cb-sep"></i>` : ''}
-      ${one && one.type !== 'frame' ? `<button class="cb" data-cb="rot90" title="90° drehen (oder am ⟳-Griff ziehen)">${ic('rotate-cw', '#4B4563', 'ic sm')}</button>` : ''}
+      ${one && one.type !== 'frame' && one.type !== 'lane' ? `<button class="cb" data-cb="rot90" title="90° drehen (oder am ⟳-Griff ziehen)">${ic('rotate-cw', '#4B4563', 'ic sm')}</button>` : ''}
       <button class="cb" data-cb="dup" title="Duplizieren (Strg+D)">${ic('copy', '#4B4563', 'ic sm')}</button>
       <button class="cb ${locked ? 'on' : ''}" data-cb="lock" title="${locked ? 'Entsperren' : 'Sperren'} (Strg+L)">${ic(locked ? 'lock' : 'lock-open', '#4B4563', 'ic sm')}</button>
       <button class="cb" data-cb="delete" title="Löschen (Entf)">${ic('trash-2', '#EF4444', 'ic sm')}</button>
@@ -2667,6 +3076,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
         case 'html': return editHtml(one);
         case 'choice': return editChoice(one);
         case 'prompt': return copyPrompt(one);
+        case 'pblock': return editPBlock(one);
         case 'export': return openFrameExport(one);
         case 'fs-': case 'fs+': pushUndo(); one.fs = clamp((one.fs || (one.type === 'text' ? 22 : 16)) + (b.dataset.cb === 'fs+' ? 2 : -2), 8, 160); return rerenderItem(one);
         case 'bold': pushUndo(); one.bold = !one.bold; bar.dataset.key = ''; return rerenderItem(one);
@@ -2675,7 +3085,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
         case 'rot90': pushUndo(); one.rot = (((one.rot || 0) + 90 + 180) % 360) - 180; rerenderItem(one); return drawHandles();
         case 'dup': return items.length > 1 ? multiAction('dup') : duplicate(one);
         case 'lock': bar.dataset.key = ''; return toggleLock();
-        case 'delete': if (items.some(i => i.locked)) return toast('Gesperrte Elemente zuerst entsperren'); return removeSelected(items[0].id);
+        case 'delete': return removeSelected(items[0].id);
         case 'props': propsOpen = !propsOpen; try { localStorage.setItem('vp-props', propsOpen ? '1' : '0'); } catch { /* egal */ } bar.dataset.key = ''; renderProps(); return updateCtxBar();
       }
     });
@@ -2998,7 +3408,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
       ['Bearbeiten', [['Doppelklick', 'Text/Inhalt bearbeiten'], ['Einfach lostippen', 'Text der Auswahl ersetzen'], ['Enter', 'Text bearbeiten'], ['Esc / Strg+Enter', 'Bearbeiten beenden'], ['Doppelklick auf leere Fläche', 'Neue Notiz']]],
       ['Auswahl', [['Strg/Cmd + Klick', 'Zur Auswahl hinzufügen / entfernen'], ['Strg/Cmd + Ziehen', 'Auswahlrahmen (auch Shift)'], ['Strg+A', 'Alles auswählen'], ['Pfeiltasten', 'Auswahl verschieben (Shift = 10 px) · ohne Auswahl in Phasen-Boards: navigieren'], ['Alt + Pfeiltasten', 'Immer navigieren: ← → Phase, ↑ ↓ Schritt'], ['U', 'Klickbaren Prototyp einfügen'], ['Strg+G / Strg+Shift+G', 'Gruppieren / aufheben'], ['Strg+L', 'Sperren / entsperren']]],
       ['Allgemein', [['Strg+C / X / V', 'Kopieren / Ausschneiden / Einfügen'], ['Strg+D', 'Duplizieren'], ['Strg+Z', 'Rückgängig'], ['Entf', 'Löschen'], ['Rechtsklick', 'Kontextmenü'], ['Ziehen an ● Punkten', 'Verbinden bzw. neues Element']]],
-      ['Werkzeuge', [['V / H', 'Auswählen / Hand'], ['N / T', 'Notiz / Text'], ['R / O / D', 'Rechteck / Kreis / Formen'], ['L', 'Verbindung'], ['B', 'Stift (freihand)'], ['F', 'Frame & Social-Formate'], ['G / I / Y / E', 'Designs / Icons / HTML / Modul']]],
+      ['Werkzeuge', [['V / H', 'Auswählen / Hand'], ['N / T', 'Notiz / Text'], ['S', 'Satzbaustein für KI-Prompts'], ['Q', 'Prompt erstellen / Prompt-Studio'], ['R / O / D', 'Rechteck / Kreis / Formen'], ['L', 'Verbindung'], ['B', 'Stift (freihand)'], ['F', 'Frame & Social-Formate'], ['G / I / Y / E', 'Designs / Icons / HTML / Modul']]],
       ['Ansicht', [['Mausrad', 'Zoomen'], ['Leertaste + Ziehen', 'Fläche verschieben'], ['0', 'Alles einpassen'], ['P', 'Präsentieren'], ['Alt beim Ziehen', 'Hilfslinien aus'], ['?', 'Diese Hilfe']]],
     ];
     const el = h(`<div class="modal-backdrop"><div class="modal shortcuts-modal"><h3>Tastenkürzel & Bedienung</h3>
@@ -3036,14 +3446,16 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
     if ((e.ctrlKey || e.metaKey) && k === 'a') { e.preventDefault(); return selectMany(data.items.map(i => i.id)); }
     if ((e.ctrlKey || e.metaKey) && k === 'g') { e.preventDefault(); return multiAction(e.shiftKey ? 'ungroup' : 'group'); }
     if (e.code === 'Space') { spaceDown = true; viewport.classList.add('panning'); e.preventDefault(); return; }
-    if (e.key === 'Delete' || e.key === 'Backspace') { if (selected || multi.length) { e.preventDefault(); if (selItems().some(i => i.locked)) return toast('Gesperrte Elemente zuerst entsperren (Strg+L)'); removeSelected(selected || multi[0]); } return; }
+    if (e.key === 'Delete' || e.key === 'Backspace') { if (selected || multi.length) { e.preventDefault(); removeSelected(selected || multi[0]); } return; }
     if (e.key === 'Escape') { setTool('select'); select(null); closeMenus(); return; }
-    if (e.key === 'Enter' && selected && find(selected)) { e.preventDefault(); const it = find(selected); if (TEXTUAL.includes(it.type)) return editText(selected, { selectAll: true }); if (it.type === 'design') return editDesignContent(it); if (it.type === 'html') return editHtml(it); if (it.type === 'choice') return editChoice(it); if (it.type === 'summary') return editSummary(it); return; }
+    if (e.key === 'Enter' && selected && find(selected)) { e.preventDefault(); const it = find(selected); if (TEXTUAL.includes(it.type)) return editText(selected, { selectAll: true }); if (it.type === 'design') return editDesignContent(it); if (it.type === 'html') return editHtml(it); if (it.type === 'choice') return editChoice(it); if (it.type === 'summary') return openPromptStudio(it); if (it.type === 'pblock') return editPBlock(it); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const map = { v: 'select', h: 'hand', n: 'note', t: 'text', r: 'rect', o: 'ellipse', l: 'connect', b: 'pen' };
     if (k === 'f') return openFrameTemplates();
     if (k === 'd') return toggleShapePicker($('[data-tool=shapes]', root));
     if (k === 'k') return addChoice();
+    if (k === 's') { e.preventDefault(); return addPBlock(); } // preventDefault: Taste nicht ins Suchfeld des Dialogs tippen
+    if (k === 'q') { e.preventDefault(); return promptMenu(); }
     if (map[k]) setTool(map[k]);
     if (k === 'i') openIconPicker();
     if (k === 'e') openEmbedPicker();
@@ -3299,7 +3711,7 @@ button{border:0;border-radius:14px;padding:14px 26px;font-size:17px;font-weight:
     add({ type: 'text', x: 0, y: 0, w: 2400, h: 84, text: 'App-Konzept · Vibe Coding', fs: 64, bold: true, color: '#1F1B2E' });
     add({ type: 'text', x: 0, y: 92, w: 2400, h: 40, text: 'Von der Idee bis zur veröffentlichten App – Phase für Phase von links nach rechts.', fs: 26, color: '#6B6680' });
     add({ type: 'lane', guide: true, x: 0, y: 170, w: 1500, h: 440, c: '#7C3AED', ic: '👋', t: 'So funktioniert die Vorlage', locked: true,
-      steps: ['Optionen anklicken – fertig. „Sonstiges“ für eigene Angaben.', 'Notizen per Doppelklick ausfüllen. Mit „✦ Prompt“ markierte fließen in den Prompt.', 'Phase 1 ist deine kreative Spielwiese: Mindmap, Ideen-Wand und weitere Grafiken – die KI macht ein erstes Konzept daraus.', 'Nicht jeder Punkt nötig? „🤖 KI entscheiden lassen“ am Frame blendet ihn aus.', 'In Phase 7 den fertigen Prompt kopieren und ins KI-Tool einfügen.', 'Danach: weiterentwickeln, testen, veröffentlichen – jede Phase hat ihren eigenen Prompt.', 'Navigieren: Konsole unten rechts oder Pfeiltasten – ← → wechselt die Phase, ↑ ↓ den Schritt.'] });
+      steps: ['Optionen anklicken – fertig. „Sonstiges“ für eigene Angaben.', 'Notizen per Doppelklick ausfüllen. Mit „✦ Prompt“ markierte fließen in den Prompt.', 'Phase 1 ist deine kreative Spielwiese: Mindmap, Ideen-Wand und weitere Grafiken – die KI macht ein erstes Konzept daraus.', 'Nicht jeder Punkt nötig? „🤖 KI entscheiden lassen“ am Frame blendet ihn aus.', 'In Phase 7 den fertigen Prompt kopieren und ins KI-Tool einfügen. Doppelklick auf den Prompt öffnet das Prompt-Studio: Formulierungen, Reihenfolge, Format und Check.', 'Danach: weiterentwickeln, testen, veröffentlichen – jede Phase hat ihren eigenen Prompt.', 'Navigieren: Konsole unten rechts oder Pfeiltasten – ← → wechselt die Phase, ↑ ↓ den Schritt.'] });
     const ov = layoutBlocks([{ devlog: true }], 1600, 170, 2600, '#7C3AED', LABELS);
     add({ type: 'frame', x: 1600, y: 170, w: 2600, h: ov.h, color: '#F5F3FF', title: 'Entwicklungsverlauf (Übersicht)', order: 1, phase: 'overview' });
     ov.kids.forEach(k => add(k));
