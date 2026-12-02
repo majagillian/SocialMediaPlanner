@@ -1,5 +1,4 @@
 # Lokale Daten – nicht ins Repository
-planner.db
 planner.db-journal
 media/
 config.json
